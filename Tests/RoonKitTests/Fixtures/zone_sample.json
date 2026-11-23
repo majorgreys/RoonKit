@@ -1,0 +1,22 @@
+{
+  "zone_id": "z1",
+  "display_name": "Office",
+  "state": "playing",
+  "is_seek_allowed": true,
+  "is_pause_allowed": true,
+  "is_play_allowed": false,
+  "is_previous_allowed": true,
+  "is_next_allowed": true,
+  "outputs": [
+    {
+      "output_id": "o1",
+      "display_name": "Office Speakers",
+      "volume": {
+        "value": 42,
+        "min": 0,
+        "max": 100,
+        "is_muted": false
+      }
+    }
+  ]
+}

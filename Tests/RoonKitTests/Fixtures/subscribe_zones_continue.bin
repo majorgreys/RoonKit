@@ -1,0 +1,6 @@
+MOO/1 CONTINUE Subscribed
+Request-Id: 5
+Content-Type: application/json
+Content-Length: 1062
+
+{"zones":[{"zone_id":"1601a8c094efe6c8c3b8c84d1f3a6e2c1be1","display_name":"Office","outputs":[{"output_id":"17013e4a51f7a4c8de54a48f20eb7d1d9c9f","zone_id":"1601a8c094efe6c8c3b8c84d1f3a6e2c1be1","can_group_with_output_ids":["17013e4a51f7a4c8de54a48f20eb7d1d9c9f"],"display_name":"Office Speakers","volume":{"type":"number","min":0,"max":100,"value":42,"step":1,"is_muted":false,"hard_limit_min":0,"hard_limit_max":100,"soft_limit":100}}],"state":"playing","is_next_allowed":true,"is_previous_allowed":true,"is_pause_allowed":true,"is_play_allowed":false,"is_seek_allowed":true,"queue_items_remaining":12,"queue_time_remaining":2710,"settings":{"loop":"disabled","shuffle":false,"auto_radio":true},"now_playing":{"seek_position":84,"length":274,"one_line":{"line1":"Roygbiv - Boards of Canada"},"two_line":{"line1":"Roygbiv","line2":"Boards of Canada"},"three_line":{"line1":"Roygbiv","line2":"Boards of Canada","line3":"Music Has the Right to Children"},"image_key":"ce1d7c5acdcf9c9b3b4e2dffa3e7c66d","artist_image_keys":["ce1d7c5acdcf9c9b3b4e2dffa3e7c66e"]}}]}

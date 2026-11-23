@@ -1,0 +1,1 @@
+{"changes":[{"operation":"remove","index":0,"count":1},{"operation":"insert","index":2,"items":[{"queue_item_id":226368,"length":180,"image_key":"cccc","one_line":{"line1":"Lightning Bolt - Jake Bugg"},"two_line":{"line1":"Lightning Bolt","line2":"Jake Bugg"},"three_line":{"line1":"Lightning Bolt","line2":"Jake Bugg","line3":"Jake Bugg"}}]},{"operation":"bogus","index":0}]}

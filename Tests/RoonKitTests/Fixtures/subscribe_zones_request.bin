@@ -1,0 +1,6 @@
+MOO/1 REQUEST com.roonlabs.transport:2/subscribe_zones
+Request-Id: 5
+Content-Type: application/json
+Content-Length: 22
+
+{"subscription_key":1}
