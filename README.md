@@ -136,6 +136,19 @@ Where the three left a question open, the answer came from a real Roon Core:
 the notes under [Protocol notes](#protocol-notes) and the captured queue frames
 in the test fixtures.
 
+## Related projects
+
+Other Swift libraries for the Roon API exist. I didn't know about them when I
+started RoonKit and came across them later, so RoonKit doesn't build on them;
+they may suit you better:
+
+- [RoonAPI](https://github.com/PhilippeRigaux/RoonAPI) by PhilippeRigaux:
+  a Swift 6 package with a sample app (MIT).
+- [SwiftRoonAPI](https://github.com/Slorq/SwiftRoonAPI) by Alejandro Maya (Slorq): core and
+  transport packages.
+- [RoonKit](https://github.com/teancom/RoonKit) by David Bishop (teancom): a different
+  package with the same name as this one.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
