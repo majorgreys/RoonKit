@@ -8,8 +8,8 @@ browse/search, queue and images. Pure Swift concurrency (actors and
 `AsyncStream`). The library has no dependencies; the tests use swift-nio for a
 local WebSocket server.
 
-This is a personal project, written for fun and shared in case the Swift is
-useful to someone else. It is what
+I wrote this for my own use, and I'm sharing it in case the Swift is useful
+to someone else. It is what
 [Centipede](https://github.com/majorgreys/centipede) runs on. It is 0.x, so the
 API can change between minor versions. Issues and pull requests are welcome; I
 work on it in my spare time.
