@@ -2,7 +2,9 @@ import Foundation
 
 /// One `subscribe_queue` body: a full `items` snapshot (the `Subscribed`
 /// frame) and/or incremental `changes` (the `Changed` frames). The change
-/// shape follows Roon's node-roon-api-transport and is unverified live.
+/// shape follows Roon's node-roon-api-transport; `remove` and `insert` match
+/// frames captured from a real Core (`subscribe_queue_live_changed.json` in
+/// the test fixtures).
 struct QueueUpdate: Decodable {
     struct Change: Decodable {
         let operation: String

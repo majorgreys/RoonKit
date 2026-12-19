@@ -1,10 +1,10 @@
 # RoonKit test fixtures
 
-These `.bin` files are protocol-frame fixtures used by `RoonKitTests` to verify MOO and SOOD encoding/decoding.
+These files are protocol fixtures used by `RoonKitTests` to verify MOO and SOOD encoding and decoding, and the queue subscription.
 
 ## Origin
 
-**Synthesized**, not captured. Built from the documented MOO/SOOD format in:
+The `subscribe_queue_live_*.json` bodies were **captured** from a real Core. Everything else is **synthesized**, built from the MOO/SOOD format in:
 
 - `https://github.com/TheAppgineer/rust-roon-api`
 - `https://github.com/pavoni/pyroon`
@@ -20,4 +20,7 @@ We did not capture from the Roon desktop app because it speaks an internal Soolo
 |---|---|
 | `subscribe_zones_request.bin` | A complete MOO/1 REQUEST frame for `com.roonlabs.transport:2/subscribe_zones`, request_id 5 |
 | `subscribe_zones_continue.bin` | A MOO/1 CONTINUE response for the same request_id, body containing one playing zone with full now-playing metadata |
+| `zone_sample.json` | One zone as `subscribe_zones` reports it (synthesized) |
+| `subscribe_queue_subscribed.json`, `subscribe_queue_changed.json` | A `subscribe_queue` snapshot and an incremental change (synthesized) |
+| `subscribe_queue_live_subscribed.json`, `subscribe_queue_live_changed.json` | The same two bodies as a real Core sent them |
 | `sood_response.bin` | A complete SOOD response datagram payload from a Core named "Core" on `tcp_port: 9332` |
