@@ -1,9 +1,12 @@
 # RoonKit
 
+[![CI](https://github.com/majorgreys/RoonKit/actions/workflows/ci.yml/badge.svg)](https://github.com/majorgreys/RoonKit/actions/workflows/ci.yml)
+
 A Swift client for the [Roon](https://roon.app) extension API: SOOD discovery
 (UDP 9003), the MOO protocol over WebSocket (TCP 9330), pairing, transport,
 browse/search, queue and images. Pure Swift concurrency (actors and
-`AsyncStream`), no dependencies.
+`AsyncStream`). The library has no dependencies; the tests use swift-nio for a
+local WebSocket server.
 
 RoonKit is an independent project, not affiliated with or endorsed by Roon Labs.
 "Roon" is a trademark of Roon Labs LLC.
@@ -77,6 +80,13 @@ These cost real debugging time and aren't obvious from the docs:
 - The extension port is 9330. 9332 is Roon's internal broker.
 - A Core kicks the older of two connections that share an `extensionId`, so give
   each machine running your extension its own id.
+
+## Used by
+
+- [Centipede](https://github.com/majorgreys/centipede), a macOS menubar
+  controller for Roon with a CLI and an MCP server. Its hub
+  (`Packages/CentipedeKit/Sources/CentipedeHub`) is a full example of a
+  long-running RoonKit client: pairing, reconnects, zones, queue and images.
 
 ## Tests
 
