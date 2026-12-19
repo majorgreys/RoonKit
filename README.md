@@ -8,6 +8,12 @@ browse/search, queue and images. Pure Swift concurrency (actors and
 `AsyncStream`). The library has no dependencies; the tests use swift-nio for a
 local WebSocket server.
 
+This is a personal project, written for fun and shared in case the Swift is
+useful to someone else. It is what
+[Centipede](https://github.com/majorgreys/centipede) runs on. It is 0.x, so the
+API can change between minor versions. Issues and pull requests are welcome; I
+work on it in my spare time.
+
 RoonKit is an independent project, not affiliated with or endorsed by Roon Labs.
 "Roon" is a trademark of Roon Labs LLC.
 
@@ -62,12 +68,22 @@ for await zones in roon.zones {
 }
 ```
 
-Other calls on `RoonClient`: `control(_:in:)` (play, pause, next…), `seek`,
-`setVolume` / `adjustVolume` / `setMute`, `changeSettings` (shuffle, repeat,
-auto-radio), `queue(for:)` and `playFromQueue`, `search`, `browseLibrary`,
-`playByItemKey`, `playAlbum`, `image(_:scale:)`, `groupOutputs` /
-`transferZone`. Watch `connectionState` to show pairing and reconnect status.
-Logging goes to `os.Logger` under `RoonKitLog.subsystem` (default `"RoonKit"`).
+Other calls on `RoonClient`:
+
+- **Transport:** `control(_:in:)` (play, pause, next…), `seek(toSeconds:in:)`,
+  `setVolume` / `adjustVolume` / `setMute`, `changeSettings` (shuffle, repeat,
+  auto-radio).
+- **Queue:** `queue(for:)` (a stream that follows the queue), `getQueue(for:)`
+  (one snapshot), `playFromQueue`.
+- **Browse and search:** `search`, `searchAndPlay`, `browseLibrary`,
+  `playByItemKey`, `albumTracks`, `playAlbum`, `walkLibrary`.
+- **Images:** `image(_:scale:)` returns the image data.
+- **Zones:** `groupOutputs`, `ungroupOutputs`, `transferZone`.
+
+Watch `connectionState` to show pairing and reconnect status. Logging goes to
+`os.Logger` under `RoonKitLog.subsystem` (default `"RoonKit"`). Set
+`ROONKIT_VERBOSE=1` in the environment to print every MOO frame sent and
+received.
 
 ## Protocol notes
 
@@ -76,7 +92,8 @@ These cost real debugging time and aren't obvious from the docs:
 - Roon Server sends heartbeat `com.roonlabs.ping:1/ping` requests. Declare
   `RoonService.ping` in `providedServices`; RoonKit answers them. Without it the
   Core closes the socket after about a minute of idle.
-- MOO frames use LF line endings, not CRLF.
+- MOO frames use LF line endings, not CRLF. A Core drops the connection during
+  the handshake if you send CRLF. RoonKit writes LF and accepts either.
 - The extension port is 9330. 9332 is Roon's internal broker.
 - A Core kicks the older of two connections that share an `extensionId`, so give
   each machine running your extension its own id.
@@ -99,13 +116,25 @@ format (`scripts/synthesize-fixtures.py`), except the `subscribe_queue_live_*`
 frames, which were captured from a real Core. Tests that need a real Core run
 only with `ROON_CORE_HOST` set.
 
-## Acknowledgements
+## Sources
 
-The protocol details come from Roon Labs'
-[node-roon-api](https://github.com/RoonLabs/node-roon-api),
-[rust-roon-api](https://github.com/TheAppgineer/rust-roon-api) and
-[pyroon](https://github.com/pavoni/pyroon). RoonKit is a from-scratch Swift
-implementation and contains no code from them.
+RoonKit is a from-scratch Swift implementation and contains no code from the
+projects below, but what it knows about the protocol comes from reading them:
+
+- [node-roon-api](https://github.com/RoonLabs/node-roon-api), Roon Labs' own
+  JavaScript API, and its service packages such as
+  [node-roon-api-transport](https://github.com/RoonLabs/node-roon-api-transport):
+  the service names and the shapes of requests and responses, including the
+  queue subscription and its incremental changes.
+- [rust-roon-api](https://github.com/TheAppgineer/rust-roon-api) by The
+  Appgineer: the MOO frame format (`src/moo.rs`, which settled the LF question)
+  and the SOOD discovery query (`src/sood.rs`).
+- [pyroon](https://github.com/pavoni/pyroon) by Greg Dowling: a second reading
+  of the same protocol to check against.
+
+Where the three left a question open, the answer came from a real Roon Core:
+the notes under [Protocol notes](#protocol-notes) and the captured queue frames
+in the test fixtures.
 
 ## License
 
