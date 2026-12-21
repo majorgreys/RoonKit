@@ -413,3 +413,9 @@ public actor RoonClient {
         stateContinuation.yield(s)
     }
 }
+
+extension RoonClient {
+    /// The connected browse service, for tests that drive it directly
+    /// (reachable only through `@testable import`).
+    func browseServiceForTesting() -> BrowseService? { browseSvc }
+}
