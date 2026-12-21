@@ -47,6 +47,50 @@ final class AlbumActionsCaptureTests: XCTestCase {
         XCTAssertEqual(after, before)
     }
 
+    func test_recorder_refusesUnknownStaticHeaderAndNoHint_sendsNothing() async throws {
+        let (recorder, mock) = try await makeRecorder()
+        let before = await mock.allSent().count
+        let refused: [BrowseItem] = [
+            BrowseItem(title: "Mystery", itemKey: "1:0", hint: .unknown),
+            BrowseItem(title: "Info", itemKey: "1:1", hint: .static),
+            BrowseItem(title: "Head", itemKey: "1:2", hint: .header),
+            BrowseItem(title: "Bare", itemKey: "1:3", hint: nil),
+        ]
+        for item in refused {
+            do {
+                _ = try await recorder.open(item)
+                XCTFail("expected refusal for \(item.title)")
+            } catch {
+                XCTAssertEqual(error as? CaptureRefusal, .actionItem(title: item.title))
+            }
+        }
+        let after = await mock.allSent().count
+        XCTAssertEqual(after, before)
+    }
+
+    func test_sanitizer_replacesImageKeysConsistently_keepsItemKeys() throws {
+        let raw = data(#"{"album":{"image_key":"abc123"},"items":[{"image_key":"abc123","item_key":"4:1"},{"image_key":"zzz","item_key":"4:2"}]}"#)
+        let out = try FixtureSanitizer.sanitize(raw, forbidden: [])
+        let text = String(decoding: out, as: UTF8.self)
+        XCTAssertFalse(text.contains("abc123"))
+        XCTAssertFalse(text.contains("zzz"))
+        XCTAssertEqual(text.components(separatedBy: "<image-1>").count - 1, 2)
+        XCTAssertEqual(text.components(separatedBy: "<image-2>").count - 1, 1)
+        XCTAssertTrue(text.contains("4:1") && text.contains("4:2"))
+    }
+
+    func test_sanitizer_refusesOutputContainingZoneSessionOrHost() throws {
+        let forbidden = ["Living Room", "zone-id-77", "roonkit-capture-ABC", "10.1.2.3", "9330"]
+        for leak in forbidden {
+            let raw = data(#"{"items":[{"title":"x \#(leak) y","image_key":"k"}]}"#)
+            XCTAssertThrowsError(try FixtureSanitizer.sanitize(raw, forbidden: forbidden)) {
+                XCTAssertEqual($0 as? FixtureSanitizer.Leak, FixtureSanitizer.Leak(found: leak))
+            }
+        }
+        let clean = data(#"{"items":[{"title":"Feel","image_key":"k"}]}"#)
+        XCTAssertNoThrow(try FixtureSanitizer.sanitize(clean, forbidden: forbidden))
+    }
+
     func test_recorder_sendsZoneOnlyForActionList() async throws {
         let (recorder, mock) = try await makeRecorder()
         let scripter = MOOScripter(socket: mock)
@@ -181,8 +225,24 @@ final class AlbumActionsCaptureTests: XCTestCase {
         return AlbumPage(top: top, category: category, album: match, browse: browse, page: page)
     }
 
+    /// The first zones emission that has any zones, or a timeout error.
+    private static func firstNonEmptyZones(_ client: RoonClient, timeout: Duration) async throws -> [Zone] {
+        try await withThrowingTaskGroup(of: [Zone].self) { group in
+            group.addTask {
+                for await zones in client.zones where !zones.isEmpty { return zones }
+                throw LookupFailure(message: "zones stream ended without any zones")
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw LookupFailure(message: "no zones within \(timeout)")
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? []
+        }
+    }
+
     private func trackRows(_ page: BrowseLoadResponse) -> [BrowseItem] {
-        page.items.filter { $0.hint != .header && $0.title.lowercased() != "play album" }
+        page.items.filter { $0.hint == .actionList && $0.title.lowercased() != "play album" }
     }
 
     /// Reads and navigates only; never presses an action. Writes the fixture
@@ -214,8 +274,7 @@ final class AlbumActionsCaptureTests: XCTestCase {
         let client = RoonClient(extension: info, persistence: persistence)
         try await client.connect(core)
         do {
-            var iterator = client.zones.makeAsyncIterator()
-            let zones = await iterator.next() ?? []
+            let zones = try await Self.firstNonEmptyZones(client, timeout: .seconds(10))
             guard let zone = zones.first(where: { $0.displayName == zoneName }) else {
                 XCTFail("zone \"\(zoneName)\" not found; zones: \(zones.map(\.displayName))")
                 await client.disconnect()
@@ -224,8 +283,8 @@ final class AlbumActionsCaptureTests: XCTestCase {
             guard let service = await client.browseServiceForTesting() else {
                 XCTFail("not connected"); await client.disconnect(); return
             }
-            let recorder = ReadOnlyBrowseRecorder(
-                service: service, session: "roonkit-capture-\(UUID().uuidString)", zone: zone.id)
+            let recorderSession = "roonkit-capture-\(UUID().uuidString)"
+            let recorder = ReadOnlyBrowseRecorder(service: service, session: recorderSession, zone: zone.id)
 
             let first = try await openAlbumPage(recorder, album: albumName, artist: artist)
             let tracks = trackRows(first.page)
@@ -266,9 +325,13 @@ final class AlbumActionsCaptureTests: XCTestCase {
             let encoder = JSONEncoder()
             encoder.keyEncodingStrategy = .convertToSnakeCase
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            // Scrub image keys, then refuse to write if anything private survived.
+            let forbidden = [zoneName, zone.id.rawValue, recorderSession, core.host, String(core.port)]
+                + zone.outputs.map(\.displayName)
+            let clean = try FixtureSanitizer.sanitize(try encoder.encode(fixture), forbidden: forbidden)
             try FileManager.default.createDirectory(
                 at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try encoder.encode(fixture).write(to: outURL)
+            try clean.write(to: outURL)
         } catch {
             await client.disconnect()
             throw error
