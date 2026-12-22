@@ -5,6 +5,20 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
+## 0.2.1 - 2026-12-22
+
+### Fixed
+
+- `searchAndPlay` with `.addToQueue` or `.queueNext` on an artist played it
+  now, replacing what was playing. It opened the artist's "Play Artist" list
+  and pressed Play Now there instead of the requested action. It now presses
+  Queue or Add Next, and a queue request never falls back to an action that
+  replaces playback: when the requested action isn't offered it throws
+  `BrowseError.actionNotAvailable` and presses nothing.
+- `.queueNext` now matches Roon's "Add Next" label.
+- `PlayResult.action` is the action pressed in an action list, not the item
+  that opened the list.
+
 ## 0.2.0 - 2026-12-21
 
 ### Added
