@@ -1113,21 +1113,43 @@ public actor BrowseService {
     ///
     /// `.auto` calls `queueState` once before sending anything: append in
     /// order when nothing follows the current item, else add next in reverse.
-    /// Errors after the first press carry the tracks already queued; nothing
-    /// is rolled back. A press answered with a non-error message counts as
-    /// queued. A transport failure after a press has been sent becomes
-    /// `AlbumQueueError.interrupted`; before that it propagates unchanged.
+    /// `.appendInOrder` never calls `queueState`.
+    ///
+    /// Add next in reverse presses the last track first, so the tracks end
+    /// up in album order after the current one. It records the current queue
+    /// item id before sending anything (the `.auto` read doubles as this),
+    /// then calls `queueState` again right before every press and once after
+    /// the last: if the id differs (nil, an empty queue, compares equal to
+    /// nil), it stops with `AlbumQueueError.currentTrackChanged`. Roon has no
+    /// conditional insert, so a track that ends between a check and its press
+    /// is caught only by the next check, after one track may already sit in
+    /// the wrong place. The check fails closed: if `queueState` throws,
+    /// nothing more is pressed.
+    ///
+    /// Errors after the first press carry the tracks already queued, in album
+    /// order; nothing is rolled back. A press answered with a non-error
+    /// message counts as queued. Any other failure (transport error, timeout,
+    /// a throwing `queueState`, cancellation) propagates unchanged until a
+    /// press has been sent, and becomes `AlbumQueueError.interrupted` after.
     /// Only `action_list` track rows are opened with the zone.
     public func queueAlbumTracks(
         title: String, artist: String?, imageKey: ImageKey?,
         from: Int, zone: ZoneID, mode: AlbumQueueMode = .auto,
         queueState: @Sendable () async throws -> ZoneQueueState
     ) async throws -> AlbumQueueResult {
+        // The queue is read before anything is sent; a failed read throws
+        // unwrapped, with nothing pressed.
         let resolved: AlbumQueueMode
+        var startItemId: Int?
         switch mode {
         case .auto:
-            resolved = try await queueState().hasItemsAfterCurrent ? .nextInReverse : .appendInOrder
-        case .appendInOrder, .nextInReverse:
+            let state = try await queueState()
+            resolved = state.hasItemsAfterCurrent ? .nextInReverse : .appendInOrder
+            startItemId = state.currentQueueItemId
+        case .nextInReverse:
+            resolved = mode
+            startItemId = try await queueState().currentQueueItemId
+        case .appendInOrder:
             resolved = mode
         }
         let labels = resolved == .nextInReverse ? AlbumQueueLabels.addNext : AlbumQueueLabels.append
@@ -1147,6 +1169,15 @@ public actor BrowseService {
 
         var queued: [AlbumTrack] = []
         func inAlbumOrder() -> [AlbumTrack] { queued.sorted { $0.position < $1.position } }
+        // Add Next places tracks after the current one, so a different
+        // current item means later presses would land elsewhere. Appending
+        // does not depend on it and never reads the queue.
+        func checkCurrentTrack() async throws {
+            guard resolved == .nextInReverse else { return }
+            guard try await queueState().currentQueueItemId == startItemId else {
+                throw AlbumQueueError.currentTrackChanged(queued: inAlbumOrder())
+            }
+        }
 
         var rows = initial.rows
         var pressSent = false
@@ -1185,6 +1216,8 @@ public actor BrowseService {
                     throw AlbumQueueError.actionNotFound(
                         track: track, wanted: labels, available: actions.map(\.title), queued: inAlbumOrder())
                 }
+                // Fail closed: if the check throws, nothing more is pressed.
+                try await checkCurrentTrack()
                 inFlight = track
                 pressSent = true
                 let reply = try await browse(BrowseRequest(
@@ -1196,6 +1229,8 @@ public actor BrowseService {
                 }
                 queued.append(track)
             }
+            // A track that ended during the last press is caught only here.
+            try await checkCurrentTrack()
         } catch let error as AlbumQueueError {
             throw error
         } catch {

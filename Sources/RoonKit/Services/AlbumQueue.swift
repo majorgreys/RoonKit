@@ -71,14 +71,18 @@ public enum AlbumQueueError: Error, Equatable {
     case actionNotFound(track: AlbumTrack, wanted: [String], available: [String], queued: [AlbumTrack])
     /// Roon answered the press with an error.
     case actionRejected(track: AlbumTrack, message: String?, queued: [AlbumTrack])
-    /// The zone's current track changed during an Add Next run, so later
-    /// tracks would land in the wrong place.
+    /// The zone's current queue item changed during an Add Next run (seen
+    /// by the check before a press, or the one after the last press), so
+    /// later tracks would land in the wrong place. Nothing more was pressed.
     case currentTrackChanged(queued: [AlbumTrack])
-    /// A request failed (transport error, timeout, disconnect) after at least
-    /// one press was sent. `reason` describes the underlying error. `uncertain`
-    /// is the track whose press was in flight when it failed, so it may or may
-    /// not be queued; nil when the failure came while finding or opening a
-    /// track. Failures before any press propagate unwrapped instead.
+    /// Something failed after at least one press was sent: a request
+    /// (transport error, timeout, disconnect), the `queueState` check, or
+    /// cancellation of the calling task (reported here too, not as
+    /// `CancellationError`). `reason` describes the underlying error.
+    /// `uncertain` is the track whose press was in flight when it failed, so
+    /// it may or may not be queued; nil when the failure came while finding
+    /// or opening a track or checking the queue. Failures before any press
+    /// propagate unwrapped instead.
     case interrupted(reason: String, queued: [AlbumTrack], uncertain: AlbumTrack?)
 
     /// The tracks queued before the error, in album order; empty for

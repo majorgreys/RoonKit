@@ -82,10 +82,11 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
     private func run(
         _ f: AlbumActionsFixture, from: Int, steps: [MOOScriptStep],
         mode: AlbumQueueMode = .appendInOrder,
+        queueState: (@Sendable () async throws -> ZoneQueueState)? = nil,
         file: StaticString = #filePath, line: UInt = #line
     ) async throws -> (Result<AlbumQueueResult, Error>, MOOScripter) {
         let (svc, scripter) = try await makeService()
-        let state = nothingFollows
+        let state = queueState ?? nothingFollows
         async let script: Void = scripter.run(steps)
         let outcome: Result<AlbumQueueResult, Error>
         do {
@@ -272,7 +273,7 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertTrue(try zoneBodies(scripter).isEmpty)
     }
 
-    func test_queue_trackRowBrowseFails_reportsActionNotFound() async throws {
+    func test_queue_trackRowRoonErrorReply_reportsActionNotFound() async throws {
         let f = try AlbumActionsFixture.load()
         let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
             + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
@@ -317,6 +318,198 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertEqual(queued, [track(f, 1)])
         XCTAssertEqual(uncertain, track(f, 2))
         XCTAssertEqual(try pressBodies(f, scripter).count, 2)
+    }
+
+    // MARK: - Add Next in reverse, auto, and the current-track check
+
+    private func qs(_ id: Int?, _ follows: Bool) -> ZoneQueueState {
+        ZoneQueueState(currentQueueItemId: id, hasItemsAfterCurrent: follows)
+    }
+
+    private func addNextKeys(_ f: AlbumActionsFixture, _ positions: [Int]) throws -> [String] {
+        try positions.map { try XCTUnwrap(f.actionKey(position: $0, labels: AlbumQueueLabels.addNext)) }
+    }
+
+    func test_auto_appendsWhenNothingFollows() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, false)])
+        let (outcome, scripter) = try await run(
+            f, from: 2, steps: queueSteps(f, Array(2...n)), mode: .auto,
+            queueState: { try await states.next() })
+        let result = try outcome.get()
+        XCTAssertEqual(result.mode, .appendInOrder)
+        XCTAssertEqual(result.queued.map(\.position), Array(2...n))
+        XCTAssertEqual(
+            try pressBodies(f, scripter).compactMap { $0["item_key"] as? String },
+            try (2...n).map { try XCTUnwrap(f.actionKey(position: $0, labels: AlbumQueueLabels.append)) })
+        let calls = await states.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    func test_auto_addsNextInReverseWhenTracksFollow() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let reversed = Array((2...n).reversed())
+        let states = QueueStateScript([qs(1, true)])
+        let (outcome, scripter) = try await run(
+            f, from: 2, steps: queueSteps(f, reversed), mode: .auto,
+            queueState: { try await states.next() })
+        let result = try outcome.get()
+        XCTAssertEqual(result.mode, .nextInReverse)
+        XCTAssertEqual(result.queued.map(\.position), Array(2...n))
+        XCTAssertEqual(result.queued, (2...n).map { track(f, $0) })
+        let presses = try pressBodies(f, scripter)
+        XCTAssertEqual(presses.compactMap { $0["item_key"] as? String }, try addNextKeys(f, reversed))
+        for body in presses {
+            XCTAssertEqual(body["zone_or_output_ids"] as? [String], ["z1"])
+        }
+        // The resolving read doubles as the start value: no extra read.
+        let calls = await states.calls
+        XCTAssertEqual(calls, 1 + (n - 1) + 1)
+    }
+
+    func test_nextInReverse_checksBeforeEachPressAndAfterLast() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, false)])
+        let (outcome, _) = try await run(
+            f, from: 2, steps: queueSteps(f, Array((2...n).reversed())), mode: .nextInReverse,
+            queueState: { try await states.next() })
+        XCTAssertEqual(try outcome.get().mode, .nextInReverse)
+        let calls = await states.calls
+        XCTAssertEqual(calls, 1 + (n - 1) + 1)
+    }
+
+    func test_nextInReverse_stopsWhenCurrentTrackChanges() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, true), qs(1, true), qs(2, true)])
+        // Track N is pressed; track N-1 is found and opened, then the check
+        // before its press sees the change.
+        let steps = queueSteps(f, [n]) + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
+            + f.trackActionSteps(position: n - 1)
+        let (outcome, scripter) = try await run(
+            f, from: 1, steps: steps, mode: .auto, queueState: { try await states.next() })
+        XCTAssertEqual(queueError(outcome), .currentTrackChanged(queued: [track(f, n)]))
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
+        let calls = await states.calls
+        XCTAssertEqual(calls, 3)
+    }
+
+    func test_nextInReverse_finalCheckCatchesChange() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        // Start read + one before each of the N-1 presses, then the final check.
+        let states = QueueStateScript(Array(repeating: qs(1, true), count: n) + [qs(2, true)])
+        let (outcome, scripter) = try await run(
+            f, from: 2, steps: queueSteps(f, Array((2...n).reversed())), mode: .nextInReverse,
+            queueState: { try await states.next() })
+        XCTAssertEqual(queueError(outcome), .currentTrackChanged(queued: (2...n).map { track(f, $0) }))
+        XCTAssertEqual(try pressBodies(f, scripter).count, n - 1)
+    }
+
+    func test_appendInOrder_neverReadsQueue() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, true)])
+        let (outcome, _) = try await run(
+            f, from: 2, steps: queueSteps(f, Array(2...n)), mode: .appendInOrder,
+            queueState: { try await states.next() })
+        XCTAssertEqual(try outcome.get().mode, .appendInOrder)
+        let calls = await states.calls
+        XCTAssertEqual(calls, 0)
+    }
+
+    func test_queueStateFailure_pressesNothing() async throws {
+        let f = try AlbumActionsFixture.load()
+        for mode in [AlbumQueueMode.auto, .nextInReverse] {
+            let mock = MockMOOSocket()
+            let transport = MOOTransport(socket: mock)
+            try await transport.connect()
+            let svc = BrowseService(transport: transport)
+            let sentBefore = await mock.allSent().count
+            let states = QueueStateScript([], failingOnCall: 1)
+            do {
+                _ = try await svc.queueAlbumTracks(
+                    title: f.album.title, artist: f.album.artist, imageKey: nil,
+                    from: 1, zone: zone, mode: mode, queueState: { try await states.next() })
+                XCTFail("expected an error")
+            } catch {
+                XCTAssertEqual(error as? TransportService.QueueError, .timeout, "\(mode): got \(error)")
+            }
+            let sentAfter = await mock.allSent().count
+            XCTAssertEqual(sentAfter, sentBefore, "\(mode) sent a request")
+        }
+    }
+
+    func test_nextInReverse_checkFailsBeforeFirstPress_propagatesWithoutPressing() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, true)], failingOnCall: 2)
+        let steps = f.lookupSteps() + f.trackActionSteps(position: n)
+        let (outcome, scripter) = try await run(
+            f, from: 1, steps: steps, mode: .nextInReverse, queueState: { try await states.next() })
+        guard case .failure(let error) = outcome else { return XCTFail("expected failure") }
+        XCTAssertEqual(error as? TransportService.QueueError, .timeout, "got \(error)")
+        XCTAssertTrue(try pressBodies(f, scripter).isEmpty)
+    }
+
+    func test_nextInReverse_checkFailsAfterPress_isInterrupted_pressesNothingMore() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, true)], failingOnCall: 3)
+        let steps = queueSteps(f, [n]) + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
+            + f.trackActionSteps(position: n - 1)
+        let (outcome, scripter) = try await run(
+            f, from: 1, steps: steps, mode: .nextInReverse, queueState: { try await states.next() })
+        guard case .interrupted(let reason, let queued, let uncertain)? = queueError(outcome) else {
+            return XCTFail("expected interrupted, got \(outcome)")
+        }
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertEqual(queued, [track(f, n)])
+        XCTAssertNil(uncertain)
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
+    }
+
+    func test_nextInReverse_finalCheckFails_isInterrupted_withEverythingQueued() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, true)], failingOnCall: 1 + (n - 1) + 1)
+        let (outcome, scripter) = try await run(
+            f, from: 2, steps: queueSteps(f, Array((2...n).reversed())), mode: .nextInReverse,
+            queueState: { try await states.next() })
+        guard case .interrupted(_, let queued, let uncertain)? = queueError(outcome) else {
+            return XCTFail("expected interrupted, got \(outcome)")
+        }
+        XCTAssertEqual(queued, (2...n).map { track(f, $0) })
+        XCTAssertNil(uncertain)
+        XCTAssertEqual(try pressBodies(f, scripter).count, n - 1)
+    }
+
+    func test_nextInReverse_emptyQueue_isAllowed() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(nil, false)])
+        let (outcome, scripter) = try await run(
+            f, from: 2, steps: queueSteps(f, Array((2...n).reversed())), mode: .nextInReverse,
+            queueState: { try await states.next() })
+        XCTAssertEqual(try outcome.get().queued.map(\.position), Array(2...n))
+        XCTAssertEqual(try pressBodies(f, scripter).count, n - 1)
+    }
+
+    func test_queue_trackRowTransportFailure_isInterrupted_noUncertain() async throws {
+        let f = try AlbumActionsFixture.load()
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
+            + [.reply(path: browsePath, with: failed, status: "InvalidRequest")]
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        guard case .interrupted(_, let queued, let uncertain)? = queueError(outcome) else {
+            return XCTFail("expected interrupted, got \(outcome)")
+        }
+        XCTAssertEqual(queued, [track(f, 1)])
+        XCTAssertNil(uncertain)
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
     }
 
     // MARK: - Multi-disc (synthetic page)
@@ -365,5 +558,29 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         try await script
         XCTAssertEqual(result.queued, [AlbumTrack(position: 3, title: "C")])
         XCTAssertEqual(try zoneBodies(scripter).compactMap { $0["item_key"] as? String }, ["3:3", "4:2"])
+    }
+}
+
+/// Scripted `queueState` replies: one per call, repeating the last; the call
+/// numbered `failingOnCall` (1-based) throws `error` instead.
+actor QueueStateScript {
+    private let states: [ZoneQueueState]
+    private let failingOnCall: Int?
+    private let error: Error
+    /// How many times `next()` was called.
+    private(set) var calls = 0
+
+    init(_ states: [ZoneQueueState], failingOnCall: Int? = nil,
+         error: Error = TransportService.QueueError.timeout) {
+        self.states = states
+        self.failingOnCall = failingOnCall
+        self.error = error
+    }
+
+    func next() throws -> ZoneQueueState {
+        calls += 1
+        if calls == failingOnCall { throw error }
+        guard let last = states.last else { throw error }
+        return calls <= states.count ? states[calls - 1] : last
     }
 }
