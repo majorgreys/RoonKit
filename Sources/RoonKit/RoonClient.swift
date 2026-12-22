@@ -351,7 +351,9 @@ public actor RoonClient {
     /// `albumTracks` numbers them) through the album's last track on `zone`.
     /// CHANGES THE QUEUE.
     ///
-    /// See `BrowseService.queueAlbumTracks` for the modes, the current-track
+    /// `.auto` appends exactly when nothing follows the current item; "Queue"
+    /// on an idle or empty zone may start playback (unverified). See
+    /// `BrowseService.queueAlbumTracks` for the modes, the current-track
     /// check and the errors; the queue is read with
     /// `TransportService.queueState(for:)`, one fresh snapshot per check.
     public func queueAlbumTracks(

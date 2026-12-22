@@ -1113,14 +1113,17 @@ public actor BrowseService {
     /// `AlbumQueueError.albumPageChanged` if the track list differs.
     ///
     /// `.auto` calls `queueState` once before sending anything: append in
-    /// order when nothing follows the current item, else add next in reverse.
-    /// `.appendInOrder` never calls `queueState`.
+    /// order exactly when nothing follows the current item (an empty queue
+    /// included), else add next in reverse. `.appendInOrder` never calls
+    /// `queueState`. "Queue" on an idle or empty zone may start playback
+    /// (unverified).
     ///
     /// Add next in reverse presses the last track first, so the tracks end
-    /// up in album order after the current one. It records the current queue
-    /// item id before sending anything (the `.auto` read doubles as this),
-    /// then calls `queueState` again right before every press and once after
-    /// the last: if the id differs (nil, an empty queue, compares equal to
+    /// up in album order after the current one (assuming Roon stacks each Add
+    /// Next directly after the current track; unverified). It records the
+    /// current queue item id before sending anything (the `.auto` read
+    /// doubles as this), then calls `queueState` again right before every
+    /// press and once after the last: if the id differs (nil, an empty queue, compares equal to
     /// nil), it stops with `AlbumQueueError.currentTrackChanged`. Roon has no
     /// conditional insert, so a track that ends between a check and its press
     /// is caught only by the next check, after one track may already sit in

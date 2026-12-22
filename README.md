@@ -78,8 +78,9 @@ Other calls on `RoonClient`:
 - **Browse and search:** `search`, `searchAndPlay`, `browseLibrary`,
   `playByItemKey`, `albumTracks`, `playAlbum`, `walkLibrary`.
   `queueAlbumTracks` queues an album's tracks from a position, appending in
-  order or adding next in reverse; it stops with `AlbumQueueError` if the
-  playing track changes.
+  order or adding next in reverse. When adding next it checks the playing track
+  before each press and stops with `AlbumQueueError` if it changed; appending
+  never reads the queue.
 - **Images:** `image(_:scale:)` returns the image data.
 - **Zones:** `groupOutputs`, `ungroupOutputs`, `transferZone`.
 

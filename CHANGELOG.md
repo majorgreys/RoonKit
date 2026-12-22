@@ -19,21 +19,23 @@ minor versions.
   in flight (`uncertain`), which may or may not be queued.
 - `ZoneQueueState` and `TransportService.queueState(for:)`: the current queue
   item and whether anything follows it, read from one queue snapshot.
-- `QueueError.noSnapshot`, thrown by `queueState(for:)` when the queue
-  subscription ends before Roon sends a snapshot.
+- `TransportService.QueueError.noSnapshot`, thrown by `queueState(for:)` when
+  the queue subscription ends before Roon sends a snapshot.
 - A captured album track-action fixture
   (`Tests/RoonKitTests/Fixtures/album_track_actions_live.json`) and the
   read-only capture test that writes it.
 
 ### Changed
 
-- `QueueError` has a new case, `noSnapshot`. It is a public enum, so an
-  exhaustive `switch` over `QueueError` needs updating.
+- `TransportService.QueueError` has a new case, `noSnapshot`. It is a public
+  enum, so an exhaustive `switch` over `TransportService.QueueError` needs
+  updating.
 
 ### Notes
 
-- Adding next in reverse relies on Roon stacking each Add Next directly after
-  the current track, so the tracks end up in album order.
+- Adding next in reverse assumes Roon stacks each Add Next directly after the
+  current track, so the tracks end up in album order (unverified: not yet
+  checked against a live Core).
 - "Queue" on an idle or empty zone may start playback (unverified).
 
 ## 0.1.0

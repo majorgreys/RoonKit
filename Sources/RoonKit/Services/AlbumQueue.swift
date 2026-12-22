@@ -18,7 +18,13 @@ public enum AlbumQueueMode: Sendable, Equatable {
     /// Appends each track to the end of the queue, first to last.
     case appendInOrder
     /// Adds each track right after the current one, last to first, so the
-    /// tracks end up in album order right after the current track.
+    /// tracks end up in album order right after the current track. That
+    /// assumes Roon stacks each Add Next directly after the current track
+    /// (unverified: not yet checked against a live Core).
+    ///
+    /// On an empty queue the first Add Next likely creates a current item,
+    /// so the next check stops with `AlbumQueueError.currentTrackChanged`
+    /// after one track. `.auto` never picks this mode for an empty queue.
     case nextInReverse
 }
 
