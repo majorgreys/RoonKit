@@ -1102,7 +1102,8 @@ public actor BrowseService {
     }
 
     /// Queues the album's tracks `from` (1-based, as `albumTracks` numbers
-    /// them) to the end on `zone`, one track at a time. CHANGES THE QUEUE.
+    /// them) through the album's last track on `zone`, one track at a time.
+    /// CHANGES THE QUEUE.
     ///
     /// Finds the album as `albumTracks` does, then for each track opens its
     /// action list with the zone and presses the action titled exactly (case

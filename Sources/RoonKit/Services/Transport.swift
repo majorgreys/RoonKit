@@ -463,6 +463,17 @@ public actor TransportService {
             return first
         }
     }
+
+    /// The zone's current queue item and whether anything follows it, from
+    /// one `subscribe_queue` snapshot (at most two items), then unsubscribes.
+    /// Read-only: never changes the queue or playback. Throws
+    /// `QueueError.timeout` when no snapshot arrives within `timeout` seconds.
+    public func queueState(for zone: ZoneID, timeout: TimeInterval = 10) async throws -> ZoneQueueState {
+        let items = try await getQueue(for: zone, maxItemCount: 2, timeout: timeout)
+        return ZoneQueueState(
+            currentQueueItemId: items.first?.queueItemId,
+            hasItemsAfterCurrent: items.count > 1)
+    }
 }
 
 /// Hands its stream over once (`take`), keeping no reference afterwards.

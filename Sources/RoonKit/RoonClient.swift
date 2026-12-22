@@ -347,6 +347,26 @@ public actor RoonClient {
         try await svc.playAlbum(title: title, artist: artist, imageKey: imageKey, zone: zone)
     }
 
+    /// Queues the album's tracks from position `from` (1-based, as
+    /// `albumTracks` numbers them) through the album's last track on `zone`.
+    /// CHANGES THE QUEUE.
+    ///
+    /// See `BrowseService.queueAlbumTracks` for the modes, the current-track
+    /// check and the errors; the queue is read with
+    /// `TransportService.queueState(for:)`, one fresh snapshot per check.
+    public func queueAlbumTracks(
+        title: String, artist: String?, imageKey: ImageKey?,
+        from: Int, zone: ZoneID, mode: AlbumQueueMode = .auto
+    ) async throws -> AlbumQueueResult {
+        guard let browse = browseSvc, let transport = transportSvc else {
+            throw URLError(.notConnectedToInternet)
+        }
+        return try await browse.queueAlbumTracks(
+            title: title, artist: artist, imageKey: imageKey,
+            from: from, zone: zone, mode: mode,
+            queueState: { try await transport.queueState(for: zone) })
+    }
+
     public func walkLibrary(
         into sink: any LibraryWalkSink,
         progress: @escaping @Sendable (LibraryWalkProgress) -> Void = { _ in }

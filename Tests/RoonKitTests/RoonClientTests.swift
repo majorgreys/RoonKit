@@ -30,6 +30,19 @@ final class RoonClientTests: XCTestCase {
         return s
     }
 
+    // MARK: - queueAlbumTracks
+
+    func test_queueAlbumTracks_notConnected_throwsNotConnected() async throws {
+        let client = RoonClient(extension: makeInfo(), persistence: InMemoryPairingPersistence())
+        do {
+            _ = try await client.queueAlbumTracks(
+                title: "A", artist: nil, imageKey: nil, from: 1, zone: ZoneID(rawValue: "z1"))
+            XCTFail("expected throw")
+        } catch let e as URLError {
+            XCTAssertEqual(e.code, .notConnectedToInternet)
+        }
+    }
+
     // MARK: - Initial state
 
     func test_init_emitsDisconnectedAsFirstState() async throws {

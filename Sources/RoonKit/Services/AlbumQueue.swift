@@ -74,6 +74,7 @@ public enum AlbumQueueError: Error, Equatable {
     /// The zone's current queue item changed during an Add Next run (seen
     /// by the check before a press, or the one after the last press), so
     /// later tracks would land in the wrong place. Nothing more was pressed.
+    /// `queued` may be empty: the track changed before any press.
     case currentTrackChanged(queued: [AlbumTrack])
     /// Something failed after at least one press was sent: a request
     /// (transport error, timeout, disconnect), the `queueState` check, or
@@ -81,8 +82,10 @@ public enum AlbumQueueError: Error, Equatable {
     /// `CancellationError`). `reason` describes the underlying error.
     /// `uncertain` is the track whose press was in flight when it failed, so
     /// it may or may not be queued; nil when the failure came while finding
-    /// or opening a track or checking the queue. Failures before any press
-    /// propagate unwrapped instead.
+    /// or opening a track or checking the queue. A failed final check (the
+    /// one after the last Add Next press) means every press succeeded but
+    /// their order is unconfirmed. Failures before any press propagate
+    /// unwrapped instead.
     case interrupted(reason: String, queued: [AlbumTrack], uncertain: AlbumTrack?)
 
     /// The tracks queued before the error, in album order; empty for

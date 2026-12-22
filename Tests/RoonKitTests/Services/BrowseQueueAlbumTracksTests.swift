@@ -347,6 +347,21 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    func test_auto_emptyQueue_appends() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(nil, false)])
+        let (outcome, scripter) = try await run(
+            f, from: 1, steps: queueSteps(f, Array(1...n)), mode: .auto,
+            queueState: { try await states.next() })
+        let result = try outcome.get()
+        XCTAssertEqual(result.mode, .appendInOrder)
+        XCTAssertEqual(result.queued.map(\.position), Array(1...n))
+        XCTAssertEqual(try pressBodies(f, scripter).count, n)
+        let calls = await states.calls
+        XCTAssertEqual(calls, 1)
+    }
+
     func test_auto_addsNextInReverseWhenTracksFollow() async throws {
         let f = try AlbumActionsFixture.load()
         let n = f.trackTitles.count
