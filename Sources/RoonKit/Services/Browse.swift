@@ -237,7 +237,7 @@ public struct LibraryWalkProgress: Sendable, Equatable {
     public let artistsUpserted: Int
     public let albumsUpserted: Int
     public let tracksUpserted: Int
-    /// Artist or album drills Roon refused, which the walk skipped.
+    /// Artists or albums the walk skipped (Roon refused the drill, or the row changed).
     public let failures: Int
     /// Where the walk is, as counts ("artist 12 of 150"); never library names.
     public let currentlyAt: String
@@ -645,8 +645,9 @@ public actor BrowseService {
     /// row `j` again, opens it and pages the tracks. A row whose title no
     /// longer matches (the library changed under the walk) is skipped.
     ///
-    /// Roon answering one artist's or album's drill with an error (or not
-    /// with a list) counts in `failures` and the walk moves on. A transport
+    /// Roon answering one artist's or album's drill with an error, not with
+    /// a list, or with a list under another title counts in `failures`, and
+    /// the walk moves on without saving anything under that item. A transport
     /// error (closed socket, timeout), a sink error or a cancellation ends
     /// the walk with that error, without `setWalkCompleted`: the walk is
     /// complete only when it reached the end.
@@ -693,14 +694,13 @@ public actor BrowseService {
             do {
                 try await walkPop(to: artistsLevel, &st)
                 let key = try await walkFreshKey(at: artist.offset, title: artist.item.title, &st)
-                try await walkDrill(key, &st)
+                try await walkDrill(key, expecting: artist.item.title, &st)
                 try await walkArtist(named: artist.item.title, into: sink, &st)
             } catch where Self.isSkippableWalkFailure(error) {
                 st.failures += 1
             }
             progress(st.progress("artist \(index + 1) of \(artists.count)"))
         }
-        try await walkPop(to: artistsLevel, &st)
 
         try await sink.setWalkCompleted(at: Date())
         progress(st.progress("complete", complete: true))
@@ -712,7 +712,7 @@ public actor BrowseService {
         var rows = try await walkPage(&st)
         if let section = rows.first(where: { $0.item.title.lowercased() == "albums" && $0.item.hint == .list }),
            let key = section.item.itemKey {
-            try await walkDrill(key, &st)
+            try await walkDrill(key, expecting: section.item.title, &st)
             rows = try await walkPage(&st)
         }
         let albumsLevel = st.level
@@ -726,7 +726,7 @@ public actor BrowseService {
             do {
                 try await walkPop(to: albumsLevel, &st)
                 let key = try await walkFreshKey(at: album.offset, title: album.item.title, &st)
-                try await walkDrill(key, &st)
+                try await walkDrill(key, expecting: album.item.title, &st)
                 let tracks = try await walkPage(&st).filter { Self.isWalkEntry($0.item) && $0.item.hint != .action }
                 for track in tracks {
                     try await sink.upsertWalkTrack(
@@ -776,10 +776,17 @@ public actor BrowseService {
         return try await load(offset: offset, count: count, hierarchy: "browse", multiSessionKey: st.session)
     }
 
-    /// Opens `key` from the current list.
-    private func walkDrill(_ key: String, _ st: inout WalkState) async throws {
+    /// Opens `key` from the current list. With `expecting`, the opened list
+    /// must carry that title when Roon reports one; otherwise Roon opened
+    /// something else and the drill throws `WalkDrillNotAList`.
+    private func walkDrill(_ key: String, expecting title: String? = nil, _ st: inout WalkState) async throws {
         let r = try await walkBrowse(BrowseRequest(hierarchy: "browse", itemKey: key, multiSessionKey: st.session), &st)
         guard r.isError != true, r.action == "list" else { throw WalkDrillNotAList() }
+        if let title, let opened = r.list?.title, opened != title {
+            // The stack did move: record where, so the next pop is right.
+            st.level = r.list?.level ?? st.level + 1
+            throw WalkDrillNotAList()
+        }
         st.level = r.list?.level ?? st.level + 1
     }
 

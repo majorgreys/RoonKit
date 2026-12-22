@@ -14,8 +14,9 @@ import Foundation
 /// - `load` honours `offset`/`count` on the current list;
 /// - `pop_levels` and `pop_all` move up the stack (never above the root).
 ///
-/// Each hierarchy (`browse`, `search`) has its own stack. `search` with an
-/// `input` opens `searchRoots[input]` (an empty list when absent).
+/// Each (hierarchy, `multi_session_key`) pair has its own stack, as on
+/// Roon. `search` with an `input` opens `searchRoots[input]` (an empty list
+/// when absent).
 actor FakeBrowseServer {
     struct Node: Sendable {
         var title: String
@@ -50,6 +51,10 @@ actor FakeBrowseServer {
     private var levelCounter = 0
     private var runner: Task<Void, Never>?
 
+    /// Titles whose drill opens this node instead of the item's own list.
+    private var misroutes: [String: Node] = [:]
+    /// Every key handed out in a `load` reply.
+    private var issuedKeys: Set<String> = []
     /// Titles whose drill answers `COMPLETE <failStatus>` instead of opening.
     private var failingDrills: Set<String> = []
     private let failStatus = "UnexpectedError"
@@ -59,6 +64,8 @@ actor FakeBrowseServer {
     private var holdAtRequest: Int?
 
     private(set) var invalidItemKeys: [String] = []
+    /// `item_key`s sent that no earlier `load` reply handed out.
+    private(set) var unissuedItemKeys: [String] = []
     private var requests: [(path: String, body: [String: Any])] = []
 
     init(socket: MockMOOSocket, browse: Node, searchRoots: [String: Node] = [:]) {
@@ -68,9 +75,26 @@ actor FakeBrowseServer {
     }
 
     func failDrill(of title: String) { failingDrills.insert(title) }
+    /// The drill of `title` opens `node` instead (Roon opened the wrong list).
+    func misroute(drillOf title: String, to node: Node) { misroutes[title] = node }
     func closeSocket(atRequest n: Int) { closeAtRequest = n }
     func hold(atRequest n: Int) { holdAtRequest = n }
     var requestCount: Int { requests.count }
+    /// The `multi_session_key` of every request, in order (nil when absent).
+    var sessionKeys: [String?] { requests.map { $0.body["multi_session_key"] as? String } }
+    /// The `item_key` of every `browse` request that carried one, in order.
+    var sentItemKeys: [String] {
+        requests.compactMap { $0.path.hasSuffix("/browse") ? $0.body["item_key"] as? String : nil }
+    }
+    /// Every request as "<method> <body as sorted JSON>", for comparing sequences.
+    var requestLog: [String] {
+        requests.map { r in
+            let method = r.path.split(separator: "/").last.map(String.init) ?? r.path
+            let json = (try? JSONSerialization.data(withJSONObject: r.body, options: [.sortedKeys]))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "?"
+            return "\(method) \(json)"
+        }
+    }
 
     func start() {
         runner = Task { [weak self] in await self?.serve() }
@@ -130,8 +154,12 @@ actor FakeBrowseServer {
         return levelCounter
     }
 
-    private func stack(_ hierarchy: String) -> [Frame] {
-        if let s = stacks[hierarchy] { return s }
+    private func stackKey(_ body: [String: Any]) -> String {
+        "\(body["hierarchy"] as? String ?? "browse")|\(body["multi_session_key"] as? String ?? "")"
+    }
+
+    private func stack(_ hierarchy: String, _ key: String) -> [Frame] {
+        if let s = stacks[key] { return s }
         let root = hierarchy == "search" ? Node("Search", children: []) : browseRoot
         return [Frame(node: root, levelId: nextLevelId())]
     }
@@ -156,8 +184,9 @@ actor FakeBrowseServer {
 
     private func doBrowse(_ body: [String: Any]) -> (String, [String: Any]?) {
         let hierarchy = body["hierarchy"] as? String ?? "browse"
-        var s = stack(hierarchy)
-        defer { stacks[hierarchy] = s }
+        let sk = stackKey(body)
+        var s = stack(hierarchy, sk)
+        defer { stacks[sk] = s }
 
         if body["pop_all"] as? Bool == true {
             if hierarchy == "search", let input = body["input"] as? String {
@@ -179,6 +208,7 @@ actor FakeBrowseServer {
             return ("Success", ["action": "list", "list": listJSON(s)])
         }
         if let key = body["item_key"] as? String {
+            if !issuedKeys.contains(key) { unissuedItemKeys.append(key) }
             let top = s[s.count - 1]
             let parts = key.split(separator: ":")
             guard parts.count == 2, Int(parts[0]) == top.levelId,
@@ -192,7 +222,7 @@ actor FakeBrowseServer {
             guard child.children != nil else {
                 return ("Success", ["action": "none"])
             }
-            s.append(Frame(node: child, levelId: nextLevelId()))
+            s.append(Frame(node: misroutes[child.title] ?? child, levelId: nextLevelId()))
             return ("Success", ["action": "list", "list": listJSON(s)])
         }
         // A bare browse re-reports the current list.
@@ -201,8 +231,9 @@ actor FakeBrowseServer {
 
     private func doLoad(_ body: [String: Any]) -> (String, [String: Any]?) {
         let hierarchy = body["hierarchy"] as? String ?? "browse"
-        let s = stack(hierarchy)
-        stacks[hierarchy] = s
+        let sk = stackKey(body)
+        let s = stack(hierarchy, sk)
+        stacks[sk] = s
         let top = s[s.count - 1]
         let children = top.node.children ?? []
         let offset = max(0, body["offset"] as? Int ?? 0)
@@ -219,6 +250,7 @@ actor FakeBrowseServer {
                 ]
                 if let sub = c.subtitle { d["subtitle"] = sub }
                 if let img = c.imageKey { d["image_key"] = img }
+                issuedKeys.insert("\(top.levelId):\(i)")
                 items.append(d)
             }
         }

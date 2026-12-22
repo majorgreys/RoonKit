@@ -89,6 +89,18 @@ final class BrowseWalkTests: XCTestCase {
         XCTAssertNotNil(completedAt)
     }
 
+    func test_walk_usesOneSessionThroughout() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
+
+        try await h.svc.walkLibrary(into: h.sink)
+
+        let sessions = await h.server.sessionKeys
+        XCTAssertFalse(sessions.isEmpty)
+        XCTAssertFalse(sessions.contains(nil), "every walk request carries a multi_session_key")
+        XCTAssertEqual(Set(sessions.compactMap { $0 }).count, 1, "the walk used one browse session")
+    }
+
     func test_walk_neverReusesAKeyFromAnotherLevel() async throws {
         let h = try await harness(twoByTwoByTwo())
         defer { Task { await h.server.stop() } }
@@ -156,6 +168,28 @@ final class BrowseWalkTests: XCTestCase {
         XCTAssertNotNil(completedAt)
         let invalid = await h.server.invalidItemKeys
         XCTAssertEqual(invalid, [])
+    }
+
+    func test_walk_wrongListOpenedCountsAsFailure() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
+        await h.server.misroute(drillOf: "Big Thief", to: .artist("Someone Else", albums: [
+            .album("Wrong Album", artist: "Someone Else", tracks: ["Wrong Track"]),
+        ]))
+        let collector = ProgressCollector()
+
+        try await h.svc.walkLibrary(into: h.sink) { collector.append($0) }
+
+        let albums = await h.sink.albums
+        let tracks = await h.sink.tracks
+        XCTAssertFalse(albums.contains { $0.artistName == "Big Thief" }, "nothing saved under the misrouted artist")
+        XCTAssertFalse(albums.contains { $0.title == "Wrong Album" })
+        XCTAssertFalse(tracks.contains { $0.artistName == "Big Thief" || $0.title == "Wrong Track" })
+        XCTAssertEqual(Set(albums.map(\.title)), ["Music for Airports", "Another Green World"])
+        XCTAssertEqual(tracks.count, 4)
+        let last = collector.snapshot().last
+        XCTAssertEqual(last?.failures, 1)
+        XCTAssertEqual(last?.isComplete, true)
     }
 
     func test_walk_lostConnectionEndsWithoutCompletion() async throws {
