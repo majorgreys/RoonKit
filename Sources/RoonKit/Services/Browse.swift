@@ -65,7 +65,7 @@ public enum BrowseAction: Sendable, Equatable, Hashable {
     public var titleKeywords: [String] {
         switch self {
         case .playNow:     return ["play now", "play artist", "play album", "play track", "play playlist", "play genre"]
-        case .queueNext:   return ["queue next", "play next"]
+        case .queueNext:   return ["queue next", "play next", "add next"]
         case .addToQueue:  return ["add to queue", "queue"]
         case .startRadio:  return ["start radio", "radio"]
         case .other(let s): return [s]
@@ -918,6 +918,10 @@ public actor BrowseService {
 
         // 1. Try to play directly from this load.
         let availableActions = items.compactMap { recognizeAction($0.title) }
+        // A queue request never presses an action that replaces playback.
+        // It may open an action list ("Play Artist" lists Play Now, Add Next,
+        // Queue and Start Radio), but only the requested action is pressed.
+        let isQueue = action == .queueNext || action == .addToQueue
         if !availableActions.isEmpty {
             let chosenItem: BrowseItem
             let chosenAction: BrowseAction
@@ -930,9 +934,13 @@ public actor BrowseService {
                 guard let it = items.first(where: { matches(action: fallback, title: $0.title) }) else {
                     return nil
                 }
+                if isQueue && it.hint != .actionList {
+                    throw BrowseError.actionNotAvailable(requested: action, available: availableActions)
+                }
                 chosenItem = it
                 chosenAction = fallback
             }
+            var pressedAction = chosenAction
             guard let actionKey = chosenItem.itemKey else {
                 throw BrowseError.protocolViolation("action item has no item_key")
             }
@@ -945,10 +953,17 @@ public actor BrowseService {
             if triggerResponse.action == "list" {
                 let subLoad = try await load(hierarchy: hierarchy, multiSessionKey: session)
                 let actionItems = subLoad.items.filter { $0.hint == .action }
-                let realAction = actionItems.first(where: { matches(action: chosenAction, title: $0.title) })
+                let requested = actionItems.first(where: { matches(action: action, title: $0.title) })
+                if requested == nil && isQueue {
+                    throw BrowseError.actionNotAvailable(
+                        requested: action, available: actionItems.compactMap { recognizeAction($0.title) })
+                }
+                let realAction = requested
+                    ?? actionItems.first(where: { matches(action: chosenAction, title: $0.title) })
                     ?? actionItems.first(where: { recognizeAction($0.title) != nil })
                     ?? actionItems.first
                 if let realAction, let realKey = realAction.itemKey {
+                    pressedAction = recognizeAction(realAction.title) ?? chosenAction
                     _ = try await browse(BrowseRequest(
                         hierarchy: hierarchy,
                         itemKey: realKey,
@@ -958,7 +973,7 @@ public actor BrowseService {
                 }
             }
             let alternates = Array(alternatesPool.prefix(6).filter { $0.itemKey != topMatched.itemKey }.prefix(5))
-            return PlayResult(matchedItem: topMatched, action: chosenAction, alternates: alternates)
+            return PlayResult(matchedItem: topMatched, action: pressedAction, alternates: alternates)
         }
 
         let drillable = items.filter { !isStub($0) && $0.hint == .list && $0.itemKey != nil }

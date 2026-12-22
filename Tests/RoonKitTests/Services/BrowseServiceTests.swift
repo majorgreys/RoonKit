@@ -390,6 +390,110 @@ final class BrowseServiceTests: XCTestCase {
         XCTAssertEqual(result.action, .playNow, "'Play Artist' should match .playNow")
     }
 
+    // MARK: Queue requests on an artist (Roon's "Play Artist" submenu)
+
+    /// An artist page offers only "Play Artist" (an action_list); opening it
+    /// with a zone lists Roon's real actions. Verified live 2026-12-22: a
+    /// queue request there pressed Play Now and replaced what was playing.
+    private let playArtistOnlyJSON = #"""
+    {
+      "items": [
+        { "title": "Play Artist", "subtitle": null, "image_key": null, "item_key": "k-playartist", "hint": "action_list" }
+      ],
+      "offset": 0,
+      "list": null
+    }
+    """#
+
+    private let submenuBrowseJSON = #"""
+    { "action": "list", "list": { "title": "Play Artist", "count": 4, "level": 3, "subtitle": null, "image_key": null, "hint": "action_list" } }
+    """#
+
+    private let submenuLoadJSON = #"""
+    {
+      "items": [
+        { "title": "Play Now",    "subtitle": null, "image_key": null, "item_key": "k-pn", "hint": "action" },
+        { "title": "Add Next",    "subtitle": null, "image_key": null, "item_key": "k-an", "hint": "action" },
+        { "title": "Queue",       "subtitle": null, "image_key": null, "item_key": "k-q",  "hint": "action" },
+        { "title": "Start Radio", "subtitle": null, "image_key": null, "item_key": "k-sr", "hint": "action" }
+      ],
+      "offset": 0,
+      "list": null
+    }
+    """#
+
+    private func runArtistSubmenu(_ action: BrowseAction) async throws -> (PlayResult, String?) {
+        let mock = MockMOOSocket()
+        let transport = MOOTransport(socket: mock)
+        try await transport.connect()
+        let svc = BrowseService(transport: transport)
+        let scripter = MOOScripter(socket: mock)
+        async let scriptDone: Void = scripter.run([
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(searchBrowseJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(searchLoadJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(drillBrowseJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(playArtistOnlyJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(submenuBrowseJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(submenuLoadJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(triggerBrowseJSON.utf8)),
+        ])
+        let result = try await svc.searchAndPlay(query: "Big Thief", zone: ZoneID(rawValue: "z1"), action: action)
+        try await scriptDone
+        let last = scripter.observedRequests.last(where: { $0.path == "com.roonlabs.browse:1/browse" })!
+        let body = try JSONSerialization.jsonObject(with: last.body) as! [String: Any]
+        return (result, body["item_key"] as? String)
+    }
+
+    func test_searchAndPlay_addToQueueOnArtistPressesQueueInSubmenu() async throws {
+        let (result, pressed) = try await runArtistSubmenu(.addToQueue)
+        XCTAssertEqual(pressed, "k-q")
+        XCTAssertEqual(result.action, .addToQueue)
+    }
+
+    func test_searchAndPlay_queueNextOnArtistPressesAddNextInSubmenu() async throws {
+        let (result, pressed) = try await runArtistSubmenu(.queueNext)
+        XCTAssertEqual(pressed, "k-an")
+        XCTAssertEqual(result.action, .queueNext)
+    }
+
+    func test_searchAndPlay_playNowOnArtistStillPressesPlayNow() async throws {
+        let (result, pressed) = try await runArtistSubmenu(.playNow)
+        XCTAssertEqual(pressed, "k-pn")
+        XCTAssertEqual(result.action, .playNow)
+    }
+
+    /// A queue request must never replace what's playing: with only Play Now
+    /// on offer it fails, and nothing is pressed.
+    func test_searchAndPlay_queueRequestNeverFallsBackToPlayNow() async throws {
+        let mock = MockMOOSocket()
+        let transport = MOOTransport(socket: mock)
+        try await transport.connect()
+        let svc = BrowseService(transport: transport)
+        let playNowOnly = #"""
+        { "items": [ { "title": "Play Now", "subtitle": null, "image_key": null, "item_key": "k-pn", "hint": "action" } ], "offset": 0, "list": null }
+        """#
+        let scripter = MOOScripter(socket: mock)
+        async let scriptDone: Void = scripter.run([
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(searchBrowseJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(searchLoadJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(drillBrowseJSON.utf8)),
+            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(playNowOnly.utf8)),
+        ])
+        do {
+            _ = try await svc.searchAndPlay(query: "Big Thief", zone: ZoneID(rawValue: "z1"), action: .addToQueue)
+            XCTFail("expected actionNotAvailable")
+        } catch let BrowseError.actionNotAvailable(requested, available) {
+            XCTAssertEqual(requested, .addToQueue)
+            XCTAssertEqual(available, [.playNow])
+        }
+        try await scriptDone
+        let zoned = scripter.observedRequests.filter {
+            guard let b = try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any] else { return false }
+            return b["zone_or_output_ids"] != nil
+        }
+        XCTAssertTrue(zoned.isEmpty, "nothing may be pressed with the zone")
+    }
+
     /// `/load` requires the same `hierarchy` that was pushed via `/browse`.
     /// Roon rejects loads without it as InvalidRequest. Verifies the
     /// orchestrator forwards the search hierarchy on every load call.
