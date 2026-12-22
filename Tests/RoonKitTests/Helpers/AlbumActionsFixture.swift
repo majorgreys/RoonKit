@@ -47,17 +47,17 @@ struct AlbumActionsFixture: Decodable {
             .map { BrowseService.stripTrackNumber($0.title) }
     }
 
-    /// Item key of the first action in that track's list whose title, lowercased,
-    /// is one of `labels`.
+    /// Item key of the first `action` item in that track's list whose title,
+    /// lowercased, is one of `labels`.
     func actionKey(position: Int, labels: [String]) -> String? {
         guard let list = trackActionLists.first(where: { $0.position == position }) else { return nil }
-        return list.load.items.first { labels.contains($0.title.lowercased()) }?.itemKey
+        return list.load.items.first { $0.hint == .action && labels.contains($0.title.lowercased()) }?.itemKey
     }
 
     /// search browse, top load, Albums browse, Albums load, album browse,
     /// album page load. `albumPage` replaces the captured page load.
     func lookupSteps(albumPage: BrowseLoadResponse? = nil) -> [MOOScriptStep] {
-        let listReply = Self.listBrowse(title: "Search", level: 0, count: searchTopLoad.items.count)
+        let listReply = Self.listBrowse(title: "Search", level: 0, count: searchTopLoad.list?.count ?? searchTopLoad.items.count)
         let albumsReply = Self.listBrowse(title: "Albums", level: 1, count: albumsCategoryLoad.items.count)
         let albumReply = albumPageBrowse.map(Self.encode)
             ?? Self.listBrowse(title: album.title, level: 3, count: albumPageLoad.items.count)
@@ -88,7 +88,11 @@ struct AlbumActionsFixture: Decodable {
     }
 
     private static func encode<T: Encodable>(_ value: T) -> Data {
-        (try? RoonJSON.encoder.encode(value)) ?? Data()
+        do {
+            return try RoonJSON.encoder.encode(value)
+        } catch {
+            preconditionFailure("fixture encode failed: \(error)")
+        }
     }
 
     private static func listBrowse(title: String, level: Int, count: Int) -> Data {

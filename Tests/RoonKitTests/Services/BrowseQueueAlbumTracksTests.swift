@@ -17,4 +17,256 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertEqual(fixture.lookupSteps().count, 6)
         XCTAssertEqual(fixture.trackActionSteps(position: 1).count, 2)
     }
+
+    // MARK: - Helpers
+
+    private let browsePath = AlbumActionsFixture.browsePath
+    private let loadPath = AlbumActionsFixture.loadPath
+    private let zone = ZoneID(rawValue: "z1")
+
+    private let nothingFollows: @Sendable () async throws -> ZoneQueueState = {
+        ZoneQueueState(currentQueueItemId: 1, hasItemsAfterCurrent: false)
+    }
+
+    private func makeService() async throws -> (BrowseService, MOOScripter) {
+        let mock = MockMOOSocket()
+        let transport = MOOTransport(socket: mock)
+        try await transport.connect()
+        return (BrowseService(transport: transport), MOOScripter(socket: mock))
+    }
+
+    /// Bodies of every browse request, in send order.
+    private func browseBodies(_ s: MOOScripter) throws -> [[String: Any]] {
+        try s.observedRequests.filter { $0.path == browsePath }.map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any])
+        }
+    }
+
+    /// Browse bodies that carry a zone (track-row opens and presses).
+    private func zoneBodies(_ s: MOOScripter) throws -> [[String: Any]] {
+        try browseBodies(s).filter { $0["zone_or_output_ids"] != nil }
+    }
+
+    /// Every `action` item key in the fixture's track action lists.
+    private func allActionKeys(_ f: AlbumActionsFixture) -> Set<String> {
+        Set(f.trackActionLists.flatMap { $0.load.items.filter { $0.hint == .action }.compactMap(\.itemKey) })
+    }
+
+    /// Browse bodies whose item key is an action (the presses), in send order.
+    private func pressBodies(_ f: AlbumActionsFixture, _ s: MOOScripter) throws -> [[String: Any]] {
+        let keys = allActionKeys(f)
+        return try browseBodies(s).filter { ($0["item_key"] as? String).map(keys.contains) ?? false }
+    }
+
+    private func track(_ f: AlbumActionsFixture, _ position: Int) -> AlbumTrack {
+        AlbumTrack(position: position, title: f.trackTitles[position - 1])
+    }
+
+    /// Steps for queueing `positions` in that order: the first track uses the
+    /// captured page, later ones the re-opened page.
+    private func queueSteps(
+        _ f: AlbumActionsFixture, _ positions: [Int],
+        reopened: BrowseLoadResponse? = nil,
+        press: (Int) -> String = { _ in #"{"action":"none"}"# }
+    ) -> [MOOScriptStep] {
+        var steps: [MOOScriptStep] = []
+        for (i, p) in positions.enumerated() {
+            steps += f.lookupSteps(albumPage: i == 0 ? nil : (reopened ?? f.albumPageReopenedLoad))
+            steps += f.trackActionSteps(position: p)
+            steps.append(AlbumActionsFixture.pressStep(press(p)))
+        }
+        return steps
+    }
+
+    /// Runs `queueAlbumTracks` against `steps`, which must be consumed exactly.
+    private func run(
+        _ f: AlbumActionsFixture, from: Int, steps: [MOOScriptStep],
+        mode: AlbumQueueMode = .appendInOrder,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> (Result<AlbumQueueResult, Error>, MOOScripter) {
+        let (svc, scripter) = try await makeService()
+        let state = nothingFollows
+        async let script: Void = scripter.run(steps)
+        let outcome: Result<AlbumQueueResult, Error>
+        do {
+            outcome = .success(try await svc.queueAlbumTracks(
+                title: f.album.title, artist: f.album.artist,
+                imageKey: f.album.imageKey.map(ImageKey.init(rawValue:)),
+                from: from, zone: zone, mode: mode, queueState: state))
+        } catch {
+            outcome = .failure(error)
+        }
+        do { try await script } catch { XCTFail("script not consumed: \(error)", file: file, line: line) }
+        return (outcome, scripter)
+    }
+
+    private func queueError(_ r: Result<AlbumQueueResult, Error>) -> AlbumQueueError? {
+        if case .failure(let e) = r { return e as? AlbumQueueError }
+        return nil
+    }
+
+    // MARK: - Append in order
+
+    func test_queue_append_fromTwo_pressesAppendForTracksTwoToEnd_inOrder() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let (outcome, scripter) = try await run(f, from: 2, steps: queueSteps(f, Array(2...n)))
+        let result = try outcome.get()
+        XCTAssertEqual(result.queued.map(\.position), Array(2...n))
+        XCTAssertEqual(result.queued, (2...n).map { track(f, $0) })
+        XCTAssertEqual(result.mode, .appendInOrder)
+        XCTAssertEqual(result.album, f.album.title)
+        let presses = try pressBodies(f, scripter)
+        XCTAssertEqual(
+            presses.compactMap { $0["item_key"] as? String },
+            try (2...n).map { try XCTUnwrap(f.actionKey(position: $0, labels: AlbumQueueLabels.append)) })
+        for body in presses {
+            XCTAssertEqual(body["zone_or_output_ids"] as? [String], ["z1"])
+        }
+    }
+
+    func test_queue_reopensAlbumBetweenTracks() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let (outcome, scripter) = try await run(f, from: 2, steps: queueSteps(f, Array(2...n)))
+        _ = try outcome.get()
+        XCTAssertEqual(try browseBodies(scripter).filter { $0["input"] != nil }.count, n - 1)
+    }
+
+    func test_queue_neverPressesOtherActions() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let (outcome, scripter) = try await run(f, from: 1, steps: queueSteps(f, Array(1...n)))
+        _ = try outcome.get()
+        let allowed = Set((1...n).compactMap { f.actionKey(position: $0, labels: AlbumQueueLabels.append) })
+        let presses = try pressBodies(f, scripter)
+        XCTAssertEqual(presses.count, n)
+        for body in presses {
+            let key = body["item_key"] as? String ?? ""
+            XCTAssertTrue(allowed.contains(key), "pressed non-append action \(key)")
+        }
+    }
+
+    func test_queue_startOutOfRange_throwsWithoutPressing() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        for from in [0, n + 1] {
+            let (outcome, scripter) = try await run(f, from: from, steps: f.lookupSteps())
+            XCTAssertEqual(queueError(outcome), .startOutOfRange(from: from, trackCount: n))
+            XCTAssertTrue(try zoneBodies(scripter).isEmpty)
+        }
+    }
+
+    func test_queue_albumNotFound() async throws {
+        let f = try AlbumActionsFixture.load()
+        let steps: [MOOScriptStep] = [
+            .reply(path: browsePath, with: Data(#"{"action":"list","list":{"title":"Search","level":0,"count":1}}"#.utf8)),
+            .reply(path: loadPath, with: Data(#"{"items":[{"title":"Artists","item_key":"1:0","hint":"list","subtitle":"3 Results"}],"offset":0,"list":{"title":"Search","count":1,"level":0}}"#.utf8)),
+        ]
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .albumNotFound)
+        XCTAssertTrue(try zoneBodies(scripter).isEmpty)
+    }
+
+    func test_queue_albumPageChanged_stopsBeforePressing() async throws {
+        let f = try AlbumActionsFixture.load()
+        let reopened = f.albumPageReopenedLoad
+        let changedItems = reopened.items.map { item in
+            BrowseService.stripTrackNumber(item.title) == f.trackTitles[2]
+                ? BrowseItem(title: "3. Something Else", subtitle: item.subtitle, imageKey: item.imageKey,
+                             itemKey: item.itemKey, hint: item.hint)
+                : item
+        }
+        let changed = BrowseLoadResponse(items: changedItems, offset: reopened.offset, list: reopened.list)
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + f.lookupSteps(albumPage: changed)
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .albumPageChanged(queued: [track(f, 1)]))
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
+    }
+
+    func test_queue_actionMissing_midRun_reportsQueued() async throws {
+        let f = try AlbumActionsFixture.load()
+        let list = try XCTUnwrap(f.trackActionLists.first { $0.position == 2 })
+        let kept = list.load.items.filter { !AlbumQueueLabels.append.contains($0.title.lowercased()) }
+        let trimmed = BrowseLoadResponse(items: kept, offset: 0, list: list.load.list)
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
+            + [
+                .reply(path: browsePath, with: try RoonJSON.encoder.encode(try XCTUnwrap(list.browse))),
+                .reply(path: loadPath, with: try RoonJSON.encoder.encode(trimmed)),
+            ]
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .actionNotFound(
+            track: track(f, 2), wanted: AlbumQueueLabels.append,
+            available: kept.map(\.title), queued: [track(f, 1)]))
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
+    }
+
+    func test_queue_pressRejected_reportsQueued() async throws {
+        let f = try AlbumActionsFixture.load()
+        let rejected = #"{"action":"message","message":"InvalidItemKey","is_error":true}"#
+        let steps = queueSteps(f, [1, 2]) { $0 == 2 ? rejected : #"{"action":"none"}"# }
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .actionRejected(
+            track: track(f, 2), message: "InvalidItemKey", queued: [track(f, 1)]))
+        XCTAssertEqual(queueError(outcome)?.queued, [track(f, 1)])
+        XCTAssertEqual(try pressBodies(f, scripter).count, 2)
+    }
+
+    func test_queue_pressNonErrorMessage_countsAsQueued() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let steps = queueSteps(f, Array(1...n)) { _ in #"{"action":"message","message":"Added to queue"}"# }
+        let (outcome, _) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(try outcome.get().queued, (1...n).map { track(f, $0) })
+    }
+
+    // MARK: - Multi-disc (synthetic page)
+
+    private func item(_ title: String, key: String? = nil, image: String? = nil, subtitle: String? = nil, hint: String = "list") -> String {
+        let k = key.map { "\"\($0)\"" } ?? "null"
+        let i = image.map { "\"\($0)\"" } ?? "null"
+        let s = subtitle.map { "\"\($0)\"" } ?? "null"
+        return #"{ "title": "\#(title)", "subtitle": \#(s), "image_key": \#(i), "item_key": \#(k), "hint": "\#(hint)" }"#
+    }
+
+    private func load(_ items: [String]) -> Data {
+        Data(#"{ "items": [\#(items.joined(separator: ","))], "offset": 0, "list": { "title": "x", "count": \#(items.count), "level": 1 } }"#.utf8)
+    }
+
+    func test_queue_multiDisc_positionsMatchAlbumTracks() async throws {
+        let list = Data(#"{ "action": "list", "list": { "title": "x", "count": 1, "level": 1 } }"#.utf8)
+        let steps: [MOOScriptStep] = [
+            .reply(path: browsePath, with: list),
+            .reply(path: loadPath, with: load([item("Albums", key: "1:1", subtitle: "1 Result")])),
+            .reply(path: browsePath, with: list),
+            .reply(path: loadPath, with: load([item("Discs", key: "2:1", image: "img")])),
+            .reply(path: browsePath, with: list),
+            .reply(path: loadPath, with: load([
+                item("Play Album", key: "3:0", hint: "action_list"),
+                item("Disc 1", hint: "header"),
+                item("1-1 A", key: "3:1", hint: "action_list"),
+                item("1-2 B", key: "3:2", hint: "action_list"),
+                item("Disc 2", hint: "header"),
+                item("2-1 C", key: "3:3", hint: "action_list"),
+            ])),
+            .reply(path: browsePath, with: list),
+            .reply(path: loadPath, with: load([
+                item("Play Now", key: "4:0", hint: "action"),
+                item("Add Next", key: "4:1", hint: "action"),
+                item("Queue", key: "4:2", hint: "action"),
+            ])),
+            AlbumActionsFixture.pressStep(),
+        ]
+        let (svc, scripter) = try await makeService()
+        let state = nothingFollows
+        async let script: Void = scripter.run(steps)
+        let result = try await svc.queueAlbumTracks(
+            title: "Discs", artist: nil, imageKey: ImageKey(rawValue: "img"), from: 3,
+            zone: zone, mode: .appendInOrder, queueState: state)
+        try await script
+        XCTAssertEqual(result.queued, [AlbumTrack(position: 3, title: "C")])
+        XCTAssertEqual(try zoneBodies(scripter).compactMap { $0["item_key"] as? String }, ["3:3", "4:2"])
+    }
 }

@@ -9,3 +9,80 @@ enum AlbumQueueLabels {
     /// Puts the track right after the current one.
     static let addNext: [String] = ["add next"]
 }
+
+/// How `queueAlbumTracks` places an album's tracks in a zone's queue.
+public enum AlbumQueueMode: Sendable, Equatable {
+    /// `.appendInOrder` when nothing follows the current queue item,
+    /// otherwise `.nextInReverse`. Resolved once, before anything is sent.
+    case auto
+    /// Appends each track to the end of the queue, first to last.
+    case appendInOrder
+    /// Adds each track right after the current one, last to first, so the
+    /// tracks end up in album order right after the current track.
+    case nextInReverse
+}
+
+/// What `queueAlbumTracks` needs to know about a zone's queue.
+public struct ZoneQueueState: Sendable, Equatable {
+    /// The queue item playing (or about to play) now; nil when the queue is empty.
+    public let currentQueueItemId: Int?
+    /// Whether the queue holds anything after the current item.
+    public let hasItemsAfterCurrent: Bool
+
+    /// Creates a queue state.
+    public init(currentQueueItemId: Int?, hasItemsAfterCurrent: Bool) {
+        self.currentQueueItemId = currentQueueItemId
+        self.hasItemsAfterCurrent = hasItemsAfterCurrent
+    }
+}
+
+/// The outcome of a `queueAlbumTracks` call that queued every requested track.
+public struct AlbumQueueResult: Sendable, Equatable {
+    /// The album title as Roon lists it.
+    public let album: String
+    /// The mode that was used; never `.auto`.
+    public let mode: AlbumQueueMode
+    /// The tracks that were queued, in album order.
+    public let queued: [AlbumTrack]
+
+    /// Creates a result.
+    public init(album: String, mode: AlbumQueueMode, queued: [AlbumTrack]) {
+        self.album = album
+        self.mode = mode
+        self.queued = queued
+    }
+}
+
+/// Why `queueAlbumTracks` stopped. Cases after the first press carry the
+/// tracks already queued (album order); nothing is rolled back.
+public enum AlbumQueueError: Error, Equatable {
+    /// No album matched the title, artist and image key.
+    case albumNotFound
+    /// `from` is not a track position on the album (1-based).
+    case startOutOfRange(from: Int, trackCount: Int)
+    /// Re-opening the album between tracks found a different track list
+    /// (or no album); stopped before pressing anything for the next track.
+    case albumPageChanged(queued: [AlbumTrack])
+    /// The track's action list has no action titled one of `wanted`.
+    /// `available` lists its action titles (empty when it would not open).
+    case actionNotFound(track: AlbumTrack, wanted: [String], available: [String], queued: [AlbumTrack])
+    /// Roon answered the press with an error.
+    case actionRejected(track: AlbumTrack, message: String?, queued: [AlbumTrack])
+    /// The zone's current track changed during an Add Next run, so later
+    /// tracks would land in the wrong place.
+    case currentTrackChanged(queued: [AlbumTrack])
+
+    /// The tracks queued before the error, in album order; empty for
+    /// `albumNotFound` and `startOutOfRange`.
+    public var queued: [AlbumTrack] {
+        switch self {
+        case .albumNotFound, .startOutOfRange:
+            return []
+        case .albumPageChanged(let queued),
+             .actionNotFound(_, _, _, let queued),
+             .actionRejected(_, _, let queued),
+             .currentTrackChanged(let queued):
+            return queued
+        }
+    }
+}

@@ -1046,13 +1046,23 @@ public actor BrowseService {
     /// title plus (when given) an artist contained in the subtitle.
     public func albumTracks(title: String, artist: String?, imageKey: ImageKey?) async throws -> AlbumTrackList? {
         let session = Self.newAlbumSession()
-        guard let album = try await findAlbumItem(title: title, artist: artist, imageKey: imageKey, session: session),
-              let all = try await openAlbumPage(album, imageKey: imageKey, session: session) else { return nil }
-        let rows = all.filter { $0.hint != .header && $0.title.lowercased() != "play album" }
+        guard let (album, rows) = try await albumTrackRows(
+            title: title, artist: artist, imageKey: imageKey, session: session) else { return nil }
         let tracks = rows.enumerated().map { idx, item in
             AlbumTrack(position: idx + 1, title: Self.stripTrackNumber(item.title))
         }
         return AlbumTrackList(title: album.title, tracks: tracks)
+    }
+
+    /// Search -> Albums -> album page, then the page's track rows in album
+    /// order (no headers, no "Play Album"). Row `n - 1` is `AlbumTrack`
+    /// position `n`. Nil when no album matches or a browse fails. Read-only.
+    private func albumTrackRows(
+        title: String, artist: String?, imageKey: ImageKey?, session: String
+    ) async throws -> (album: BrowseItem, rows: [BrowseItem])? {
+        guard let album = try await findAlbumItem(title: title, artist: artist, imageKey: imageKey, session: session),
+              let all = try await openAlbumPage(album, imageKey: imageKey, session: session) else { return nil }
+        return (album, all.filter { $0.hint != .header && $0.title.lowercased() != "play album" })
     }
 
     /// Re-runs the lookup (item keys are session-scoped and go stale) and
@@ -1089,6 +1099,89 @@ public actor BrowseService {
         // message; treating that as failure would report an error after
         // playback already changed.
         if final.isError == true { throw BrowseError.noPlayableMatch }
+    }
+
+    /// Queues the album's tracks `from` (1-based, as `albumTracks` numbers
+    /// them) to the end on `zone`, one track at a time. CHANGES THE QUEUE.
+    ///
+    /// Finds the album as `albumTracks` does, then for each track opens its
+    /// action list with the zone and presses the action titled exactly (case
+    /// insensitive) one of the mode's labels: "Queue" to append, "Add Next"
+    /// to add after the current track. Item keys are session-scoped, so every
+    /// track after the first re-runs the whole lookup and stops with
+    /// `AlbumQueueError.albumPageChanged` if the track list differs.
+    ///
+    /// `.auto` calls `queueState` once before sending anything: append in
+    /// order when nothing follows the current item, else add next in reverse.
+    /// Errors after the first press carry the tracks already queued; nothing
+    /// is rolled back. A press answered with a non-error message counts as
+    /// queued.
+    public func queueAlbumTracks(
+        title: String, artist: String?, imageKey: ImageKey?,
+        from: Int, zone: ZoneID, mode: AlbumQueueMode = .auto,
+        queueState: @Sendable () async throws -> ZoneQueueState
+    ) async throws -> AlbumQueueResult {
+        let resolved: AlbumQueueMode
+        switch mode {
+        case .auto:
+            resolved = try await queueState().hasItemsAfterCurrent ? .nextInReverse : .appendInOrder
+        case .appendInOrder, .nextInReverse:
+            resolved = mode
+        }
+        let labels = resolved == .nextInReverse ? AlbumQueueLabels.addNext : AlbumQueueLabels.append
+
+        let session = Self.newAlbumSession()
+        guard let initial = try await albumTrackRows(
+            title: title, artist: artist, imageKey: imageKey, session: session) else {
+            throw AlbumQueueError.albumNotFound
+        }
+        let titles = initial.rows.map { Self.stripTrackNumber($0.title) }
+        guard from >= 1, from <= titles.count else {
+            throw AlbumQueueError.startOutOfRange(from: from, trackCount: titles.count)
+        }
+        let tracks = titles.enumerated().map { AlbumTrack(position: $0.offset + 1, title: $0.element) }
+        var order = Array(tracks[(from - 1)...])
+        if resolved == .nextInReverse { order.reverse() }
+
+        var queued: [AlbumTrack] = []
+        func inAlbumOrder() -> [AlbumTrack] { queued.sorted { $0.position < $1.position } }
+
+        var rows = initial.rows
+        for (index, track) in order.enumerated() {
+            if index > 0 {
+                guard let again = try await albumTrackRows(
+                    title: title, artist: artist, imageKey: imageKey, session: session),
+                      again.rows.map({ Self.stripTrackNumber($0.title) }) == titles else {
+                    throw AlbumQueueError.albumPageChanged(queued: inAlbumOrder())
+                }
+                rows = again.rows
+            }
+            guard let rowKey = rows[track.position - 1].itemKey else {
+                throw AlbumQueueError.actionNotFound(track: track, wanted: labels, available: [], queued: inAlbumOrder())
+            }
+            let opened = try await browse(BrowseRequest(
+                hierarchy: "search", itemKey: rowKey,
+                zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
+            guard !isFailedBrowse(opened), opened.action == "list" else {
+                throw AlbumQueueError.actionNotFound(track: track, wanted: labels, available: [], queued: inAlbumOrder())
+            }
+            let actions = try await load(hierarchy: "search", multiSessionKey: session).items
+                .filter { $0.hint == .action }
+            guard let actionKey = actions.first(where: {
+                $0.itemKey != nil && labels.contains($0.title.lowercased())
+            })?.itemKey else {
+                throw AlbumQueueError.actionNotFound(
+                    track: track, wanted: labels, available: actions.map(\.title), queued: inAlbumOrder())
+            }
+            let reply = try await browse(BrowseRequest(
+                hierarchy: "search", itemKey: actionKey,
+                zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
+            if reply.isError == true {
+                throw AlbumQueueError.actionRejected(track: track, message: reply.message, queued: inAlbumOrder())
+            }
+            queued.append(track)
+        }
+        return AlbumQueueResult(album: initial.album.title, mode: resolved, queued: inAlbumOrder())
     }
 
     /// Extra levels `openAlbumPage` will descend through single-item wrapper
