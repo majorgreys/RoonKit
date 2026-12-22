@@ -5,7 +5,7 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
-## 0.3.0 - Unreleased
+## 0.3.0 - 2026-12-22
 
 ### Changed (breaking)
 
