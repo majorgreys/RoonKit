@@ -15,8 +15,8 @@ import Foundation
 /// - `pop_levels` and `pop_all` move up the stack (never above the root).
 ///
 /// Each (hierarchy, `multi_session_key`) pair has its own stack, as on
-/// Roon. `search` with an `input` opens `searchRoots[input]` (an empty list
-/// when absent).
+/// Roon. `search` with an `input` opens `searchRoots[input]`, matched
+/// ignoring case (an empty list when absent).
 actor FakeBrowseServer {
     struct Node: Sendable {
         var title: String
@@ -66,6 +66,8 @@ actor FakeBrowseServer {
     private(set) var invalidItemKeys: [String] = []
     /// `item_key`s sent that no earlier `load` reply handed out.
     private(set) var unissuedItemKeys: [String] = []
+    /// Titles of the items opened or pressed by `item_key`, in order.
+    private(set) var openedTitles: [String] = []
     private var requests: [(path: String, body: [String: Any])] = []
 
     init(socket: MockMOOSocket, browse: Node, searchRoots: [String: Node] = [:]) {
@@ -190,7 +192,9 @@ actor FakeBrowseServer {
 
         if body["pop_all"] as? Bool == true {
             if hierarchy == "search", let input = body["input"] as? String {
-                let root = searchRoots[input] ?? Node(input, children: [])
+                // Roon's search ignores case.
+                let root = searchRoots.first { $0.key.lowercased() == input.lowercased() }?.value
+                    ?? Node(input, children: [])
                 s = [Frame(node: root, levelId: nextLevelId())]
             } else {
                 s = [Frame(node: s[0].node, levelId: nextLevelId())]
@@ -218,6 +222,7 @@ actor FakeBrowseServer {
                 return ("InvalidItemKey", nil)
             }
             let child = children[index]
+            openedTitles.append(child.title)
             if failingDrills.contains(child.title) { return (failStatus, nil) }
             guard child.children != nil else {
                 return ("Success", ["action": "none"])

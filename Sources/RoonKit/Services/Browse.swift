@@ -275,14 +275,16 @@ public protocol LibraryWalkSink: Sendable {
     func setWalkCompleted(at: Date) async throws
 }
 
-/// Read-side hooks the orchestrator uses for the strategy-0 "library-first"
-/// preflight. Mirrored shape: tuples in, no Cached* types — keeps the
-/// dependency direction clean (RoonKit knows nothing about the client's cache).
+/// Read-side hooks for `searchAndPlay`'s library-first step. Names only:
+/// RoonKit never sends a stored id to Roon, because item keys go stale
+/// outside the browse session and list they came from. A library hit
+/// decides which search category to open (Artists or Albums) and which
+/// title to pick there; the keys come from that search.
 public protocol LibraryLookup: Sendable {
-    func lookupArtistExact(name: String) async throws -> (roonId: String, name: String)?
-    func artistHasAlbums(roonId: String) async throws -> Bool
-    func lookupAlbumExact(title: String) async throws -> (roonId: String, title: String, artistId: String?)?
-    func albumHasTracks(roonId: String) async throws -> Bool
+    /// The library's spelling of an artist whose name equals `name` (case-insensitive), or nil.
+    func lookupArtistExact(name: String) async throws -> String?
+    /// The library's spelling of an album whose title equals `title`, with its artist's name, or nil.
+    func lookupAlbumExact(title: String) async throws -> (title: String, artistName: String?)?
 }
 
 // MARK: - Service
@@ -338,6 +340,10 @@ public actor BrowseService {
     /// Artists header → drill → first album → play. Then Albums header.
     /// Then Tracks header. Each strategy resets the search session via
     /// `pop_all: true` so we don't leak browse-level state between attempts.
+    ///
+    /// With a `LibraryLookup`, an exact-name library artist (or album) goes
+    /// first: the search's Artists (or Albums) category, the row with that
+    /// exact title. Every key sent comes from a load in this session.
     public func searchAndPlay(
         query: String,
         zone: ZoneID,
@@ -346,69 +352,73 @@ public actor BrowseService {
     ) async throws -> PlayResult {
         let session = multiSessionKey ?? "roonkit-browse-\(UUID().uuidString)"
 
-        // Strategy 0: library-first. Skip Roon's `/search` round-trip when an
-        // exact-name artist (with albums) or exact-title album (with tracks)
-        // is already in the local cache. Drilling straight into the cached
-        // roon_id zero-roundtrips the search tier; the existing
-        // drillForAction branch handles action discovery + invocation.
+        // Library hits, looked up before any request. A lookup error just
+        // means no hit: the usual strategies still run.
+        var libraryHits: [(category: String, title: String, artistName: String?)] = []
         if let library {
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let hit = try? await library.lookupArtistExact(name: q),
-               let hasAlbums = try? await library.artistHasAlbums(roonId: hit.roonId), hasAlbums {
-                let synthetic = BrowseItem(title: hit.name, subtitle: nil, imageKey: nil, itemKey: hit.roonId, hint: .list)
-                if let result = try await drillForAction(
-                    from: synthetic,
-                    session: session,
-                    action: action,
-                    zone: zone,
-                    depth: 0,
-                    originalQuery: query,
-                    alternatesPool: [],
-                    topMatched: synthetic,
-                    hierarchy: "browse"
-                ) {
-                    return result
-                }
+            if let name = try? await library.lookupArtistExact(name: q) {
+                libraryHits.append(("Artists", name, nil))
             }
-            if let hit = try? await library.lookupAlbumExact(title: q),
-               let hasTracks = try? await library.albumHasTracks(roonId: hit.roonId), hasTracks {
-                let synthetic = BrowseItem(title: hit.title, subtitle: nil, imageKey: nil, itemKey: hit.roonId, hint: .list)
-                if let result = try await drillForAction(
-                    from: synthetic,
-                    session: session,
-                    action: action,
-                    zone: zone,
-                    depth: 0,
-                    originalQuery: query,
-                    alternatesPool: [],
-                    topMatched: synthetic,
-                    hierarchy: "browse"
-                ) {
-                    return result
-                }
+            if let album = try? await library.lookupAlbumExact(title: q) {
+                libraryHits.append(("Albums", album.title, album.artistName))
             }
         }
 
         // Initial search to seed the session and fetch the top-level result
         // shape — also serves as the "no results at all" check before we try
         // any strategy.
-        _ = try await browse(BrowseRequest(
-            hierarchy: "search",
-            input: query,
-            popAll: true,
-            multiSessionKey: session
-        ))
-        let top = try await load(hierarchy: "search", multiSessionKey: session)
+        var top = try await anchorSearch(query: query, session: session)
         let topNonHeader = top.items.filter { $0.hint != .header }
         guard !topNonHeader.isEmpty else { throw BrowseError.noResults }
 
         // Alternates are sourced from the top-level result list — the things
         // a user might have meant. We don't recompute these per strategy.
-        let alternatesPool = topNonHeader
+        var alternatesPool = topNonHeader
+
+        // Strategy 0: library-first. An exact-name artist (or album) in the
+        // client's library means the query names it, even when Roon ranks a
+        // track of that title first. Open the search's Artists (or Albums)
+        // category with keys from the current load, pick the row with that
+        // exact title, and play it. Nothing playable there: fall through.
+        var topIsCurrent = true
+        for hit in libraryHits {
+            if !topIsCurrent {
+                top = try await anchorSearch(query: query, session: session)
+                topIsCurrent = true
+            }
+            guard top.items.contains(where: { $0.title == hit.category && hasResults($0) && $0.itemKey != nil }) else {
+                continue
+            }
+            topIsCurrent = false
+            guard let categoryItems = try await openSearchCategory(hit.category, in: top, session: session) else {
+                continue
+            }
+            let exact = categoryItems.filter { $0.title.lowercased() == hit.title.lowercased() }
+            guard let pick = pickBestMatchInList(query: hit.artistName ?? hit.title, in: exact) else { continue }
+            if let result = try await drillForAction(
+                from: pick,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: 1,
+                originalQuery: hit.title,
+                alternatesPool: alternatesPool,
+                topMatched: pick
+            ) {
+                return result
+            }
+        }
+        // Strategy 0 moved the session off the top level, so its keys are
+        // stale: search again (alternates too, so they share the pick's keys).
+        if !topIsCurrent {
+            top = try await anchorSearch(query: query, session: session)
+            alternatesPool = top.items.filter { $0.hint != .header }
+        }
 
         // Strategy 1: direct top-level match (skipping stubs). Reuses the
-        // already-loaded top level.
-        if let pick = pickDirectMatch(query: query, in: topNonHeader),
+        // current top-level load.
+        if let pick = pickDirectMatch(query: query, in: alternatesPool),
            let result = try await drillForAction(
                from: pick,
                session: session,
@@ -438,24 +448,9 @@ public actor BrowseService {
                 $0.title == categoryName && hasResults($0) && $0.itemKey != nil
             }) else { continue }
 
-            _ = try await browse(BrowseRequest(
-                hierarchy: "search",
-                input: query,
-                popAll: true,
-                multiSessionKey: session
-            ))
-            let freshTop = try await load(hierarchy: "search", multiSessionKey: session)
-            guard let freshHeader = freshTop.items.first(where: { $0.title == categoryName && hasResults($0) }),
-                  let freshHeaderKey = freshHeader.itemKey else { continue }
-
-            _ = try await browse(BrowseRequest(
-                hierarchy: "search",
-                itemKey: freshHeaderKey,
-                multiSessionKey: session
-            ))
-            let categoryLoad = try await load(hierarchy: "search", multiSessionKey: session)
-            let categoryItems = categoryLoad.items.filter { $0.hint != .header && !isStub($0) }
-            guard let pick = pickBestMatchInList(query: query, in: categoryItems) else { continue }
+            let freshTop = try await anchorSearch(query: query, session: session)
+            guard let categoryItems = try await openSearchCategory(categoryName, in: freshTop, session: session),
+                  let pick = pickBestMatchInList(query: query, in: categoryItems) else { continue }
             if let result = try await drillForAction(
                 from: pick,
                 session: session,
@@ -471,6 +466,34 @@ public actor BrowseService {
         }
 
         throw BrowseError.noPlayableMatch
+    }
+
+    /// Resets `session` to a new search for `query` and loads its top level.
+    /// The keys in the result are valid until the session moves.
+    private func anchorSearch(query: String, session: String) async throws -> BrowseLoadResponse {
+        _ = try await browse(BrowseRequest(
+            hierarchy: "search",
+            input: query,
+            popAll: true,
+            multiSessionKey: session
+        ))
+        return try await load(hierarchy: "search", multiSessionKey: session)
+    }
+
+    /// Opens the category header `name` (Artists, Albums, Tracks) of `top`,
+    /// which must be the session's current load, and returns its rows
+    /// without headers or stubs. Nil when `top` has no such header with
+    /// results and a key.
+    private func openSearchCategory(_ name: String, in top: BrowseLoadResponse, session: String) async throws -> [BrowseItem]? {
+        guard let header = top.items.first(where: { $0.title == name && hasResults($0) }),
+              let key = header.itemKey else { return nil }
+        _ = try await browse(BrowseRequest(
+            hierarchy: "search",
+            itemKey: key,
+            multiSessionKey: session
+        ))
+        let loaded = try await load(hierarchy: "search", multiSessionKey: session)
+        return loaded.items.filter { $0.hint != .header && !isStub($0) }
     }
 
     // MARK: - Discovery (search without acting)

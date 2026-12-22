@@ -5,6 +5,33 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
+## 0.3.0 - Unreleased
+
+### Changed (breaking)
+
+- `LibraryWalkSink` takes names only: `upsertWalkArtist(name:imageKey:)`,
+  `upsertWalkAlbum(title:artistName:year:imageKey:)` and
+  `upsertWalkTrack(title:albumTitle:artistName:lengthSec:imageKey:)`. No Roon
+  item key leaves the walk.
+- `LibraryLookup` is `lookupArtistExact(name:) -> String?` and
+  `lookupAlbumExact(title:) -> (title:, artistName:)?`. `artistHasAlbums` and
+  `albumHasTracks` are gone.
+- `LibraryWalkProgress` gains `failures`.
+
+### Fixed
+
+- `walkLibrary` reused item keys from lists it had left, so its drills
+  failed. It now pops back and reads a fresh key before every drill, keeps
+  real track rows, strips track numbers, and paces requests at 10 a second.
+- A drill Roon refuses, or that opens a list under another title, is counted
+  in `failures` and skipped. A lost connection or a cancellation ends the walk
+  with an error and never calls `setWalkCompleted`.
+- Library-first `searchAndPlay` sent stored item keys from an earlier session,
+  which Roon answered with its top level. It now searches, opens the Artists
+  or Albums category with that search's keys and picks the row with the
+  library's exact name, so a track of the same name no longer wins. With no
+  playable hit it falls through to the usual strategies.
+
 ## 0.2.1 - 2026-12-22
 
 ### Fixed

@@ -81,6 +81,11 @@ Other calls on `RoonClient`:
   order or adding next in reverse. When adding next it checks the playing track
   before each press and stops with `AlbumQueueError` if it changed; appending
   never reads the queue.
+  `walkLibrary` walks Library → Artists → albums → tracks and hands a
+  `LibraryWalkSink` names only (item keys are valid only inside the walk's
+  browse session). Pass a `LibraryLookup` to `RoonClient` and `searchAndPlay`
+  checks the query against your library first: an exact artist or album name
+  opens the search's Artists or Albums category and plays that row.
 - **Images:** `image(_:scale:)` returns the image data.
 - **Zones:** `groupOutputs`, `ungroupOutputs`, `transferZone`.
 
