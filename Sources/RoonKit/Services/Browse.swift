@@ -231,11 +231,15 @@ public struct AlbumTrackList: Sendable, Equatable {
 // MARK: - Library walk
 
 /// Progress emitted while `walkLibrary` is running. Counts are cumulative.
-/// Final emission has `isComplete: true`.
+/// Only the final emission, after the walk reached the end, has
+/// `isComplete: true`; a walk that throws never emits one.
 public struct LibraryWalkProgress: Sendable, Equatable {
     public let artistsUpserted: Int
     public let albumsUpserted: Int
     public let tracksUpserted: Int
+    /// Artist or album drills Roon refused, which the walk skipped.
+    public let failures: Int
+    /// Where the walk is, as counts ("artist 12 of 150"); never library names.
     public let currentlyAt: String
     public let isComplete: Bool
 
@@ -243,12 +247,14 @@ public struct LibraryWalkProgress: Sendable, Equatable {
         artistsUpserted: Int,
         albumsUpserted: Int,
         tracksUpserted: Int,
+        failures: Int,
         currentlyAt: String,
         isComplete: Bool
     ) {
         self.artistsUpserted = artistsUpserted
         self.albumsUpserted = albumsUpserted
         self.tracksUpserted = tracksUpserted
+        self.failures = failures
         self.currentlyAt = currentlyAt
         self.isComplete = isComplete
     }
@@ -257,10 +263,15 @@ public struct LibraryWalkProgress: Sendable, Equatable {
 /// Protocol-shaped sink for `walkLibrary`. A client's library cache conforms
 /// (in its own module). The protocol lives in RoonKit so the walker needs no
 /// knowledge of the cache — clients depend on RoonKit, never the reverse.
+///
+/// The walk hands over names only. Roon's item keys are valid only inside
+/// the browse session and list they came from, so none leaves the walk;
+/// a client mints its own ids from the names. Track titles come without
+/// Roon's "N. " / "D-N " prefix. An error thrown by the sink ends the walk.
 public protocol LibraryWalkSink: Sendable {
-    func upsertWalkArtist(roonId: String, name: String, imageKey: String?, source: String) async throws
-    func upsertWalkAlbum(roonId: String, title: String, artistId: String?, year: Int?, imageKey: String?, source: String) async throws
-    func upsertWalkTrack(roonId: String, title: String, albumId: String?, artistId: String?, lengthSec: Int?, imageKey: String?) async throws
+    func upsertWalkArtist(name: String, imageKey: String?) async throws
+    func upsertWalkAlbum(title: String, artistName: String, year: Int?, imageKey: String?) async throws
+    func upsertWalkTrack(title: String, albumTitle: String, artistName: String, lengthSec: Int?, imageKey: String?) async throws
     func setWalkCompleted(at: Date) async throws
 }
 
@@ -592,270 +603,219 @@ public actor BrowseService {
 
     // MARK: - Library walk
 
-    /// Walks Roon's `browse` hierarchy: Library → Artists → per-artist albums →
-    /// per-album tracks. Upserts everything into `sink` as it goes. Reruns are
-    /// safe — `LibraryCache.upsert*` is keyed on `roon_id` and refreshes
-    /// `last_seen` on existing rows.
+    /// Minimum time between two Roon requests during `walkLibrary`
+    /// (100 ms ⇒ at most 10 requests a second). Tests set it to zero.
+    private var walkRequestInterval: Duration = .milliseconds(100)
+
+    func setWalkRequestInterval(_ interval: Duration) {
+        walkRequestInterval = interval
+    }
+
+    /// A walk's own browse session: where it is in the stack, its pacing and its counts.
+    private struct WalkState {
+        let session: String
+        /// Level of the session's current list, as Roon last reported it.
+        var level = 0
+        var lastRequest: ContinuousClock.Instant?
+        var artists = 0
+        var albums = 0
+        var tracks = 0
+        var failures = 0
+
+        init(session: String) { self.session = session }
+
+        func progress(_ at: String, complete: Bool = false) -> LibraryWalkProgress {
+            LibraryWalkProgress(
+                artistsUpserted: artists, albumsUpserted: albums, tracksUpserted: tracks,
+                failures: failures, currentlyAt: at, isComplete: complete)
+        }
+    }
+
+    /// A drill Roon answered without opening a list.
+    private struct WalkDrillNotAList: Error {}
+
+    /// Walks Roon's `browse` hierarchy: Library → Artists → each artist's
+    /// albums → each album's tracks, and hands the sink names (never item
+    /// keys: those only mean something inside this walk's browse session).
     ///
-    /// Item keys returned by Roon are session-scoped, so this uses a unique
-    /// `multi_session_key` to avoid collisions with concurrent UI browses.
-    /// Per-item drill failures are swallowed (logged via `log`) so a single
-    /// rotten artist doesn't kill the whole walk.
+    /// Item keys are only valid in the list they came from, so the walk goes
+    /// by position. For artist `i` it pops back to the Artists list, reads
+    /// the row at offset `i` again for a fresh key, opens it and pages the
+    /// artist's albums. For album `j` it pops back to that album list, reads
+    /// row `j` again, opens it and pages the tracks. A row whose title no
+    /// longer matches (the library changed under the walk) is skipped.
     ///
-    /// Throttle: ~10 req/sec via a 100ms sleep between paged drills. The walk
-    /// runs in a detached task so callers don't block on it.
+    /// Roon answering one artist's or album's drill with an error (or not
+    /// with a list) counts in `failures` and the walk moves on. A transport
+    /// error (closed socket, timeout), a sink error or a cancellation ends
+    /// the walk with that error, without `setWalkCompleted`: the walk is
+    /// complete only when it reached the end.
+    ///
+    /// Requests are paced at most 10 a second. The walk uses its own
+    /// `multi_session_key`, so it never disturbs other browse sessions.
     public func walkLibrary(
         into sink: any LibraryWalkSink,
         progress: @escaping @Sendable (LibraryWalkProgress) -> Void = { _ in }
     ) async throws {
-        let session = "roonkit-walk-\(UUID().uuidString)"
-        let pageSize = 100
-        let throttleNS: UInt64 = 100_000_000  // 100ms ⇒ ≤10 req/sec
-        var artistsUpserted = 0
-        var albumsUpserted = 0
-        var tracksUpserted = 0
+        var st = WalkState(session: "roonkit-walk-\(UUID().uuidString)")
 
-        // 1. Anchor at top of the browse hierarchy.
-        _ = try await browse(BrowseRequest(
-            hierarchy: "browse",
-            popAll: true,
-            multiSessionKey: session
-        ))
-        let topLoad = try await load(hierarchy: "browse", multiSessionKey: session)
+        // 1. Anchor at the top of the browse hierarchy.
+        let top = try await walkBrowse(BrowseRequest(hierarchy: "browse", popAll: true, multiSessionKey: st.session), &st)
+        st.level = top.list?.level ?? 0
+        var libraryItems = try await walkPage(&st)
 
-        // 2. Find a Library node. Some Roon configurations show the library
-        //    contents at the top level directly (no separate "Library" wrapper);
-        //    fall through if there's no node titled Library.
-        let libraryItems: [BrowseItem]
-        if let libraryNode = topLoad.items.first(where: { $0.title.lowercased() == "library" }),
-           let libKey = libraryNode.itemKey {
-            _ = try await browse(BrowseRequest(
-                hierarchy: "browse",
-                itemKey: libKey,
-                multiSessionKey: session
-            ))
-            libraryItems = try await load(hierarchy: "browse", multiSessionKey: session).items
-        } else {
-            libraryItems = topLoad.items
+        // 2. Open Library when there is one (some Cores list its contents at the top).
+        if let library = libraryItems.first(where: { $0.item.title.lowercased() == "library" }),
+           let key = library.item.itemKey {
+            try await walkDrill(key, &st)
+            libraryItems = try await walkPage(&st)
         }
 
-        // 3. Find the Artists list inside Library and drill in.
-        guard let artistsNode = libraryItems.first(where: { $0.title.lowercased() == "artists" }),
-              let artistsKey = artistsNode.itemKey else {
-            // No Artists node at all — emit completion and return.
-            progress(LibraryWalkProgress(
-                artistsUpserted: 0, albumsUpserted: 0, tracksUpserted: 0,
-                currentlyAt: "no artists list found", isComplete: true
-            ))
-            try? await sink.setWalkCompleted(at: Date())
-            return
+        // 3. Open Artists. Without one there is nothing to walk, and an empty
+        //    walk must not read as complete (a client would prune its cache).
+        guard let artistsNode = libraryItems.first(where: { $0.item.title.lowercased() == "artists" }),
+              let artistsKey = artistsNode.item.itemKey else {
+            throw BrowseError.protocolViolation("walk: no Artists list in the browse hierarchy")
         }
-        _ = try await browse(BrowseRequest(
-            hierarchy: "browse",
-            itemKey: artistsKey,
-            multiSessionKey: session
-        ))
+        try await walkDrill(artistsKey, &st)
+        let artistsLevel = st.level
 
-        // 4. Page through artists.
-        var offset = 0
-        var pendingArtists: [BrowseItem] = []
-        while true {
-            let page = try await load(
-                offset: offset,
-                count: pageSize,
-                hierarchy: "browse",
-                multiSessionKey: session
-            )
-            let items = page.items.filter { $0.hint != .header && $0.itemKey != nil }
-            pendingArtists.append(contentsOf: items)
-            if page.items.count < pageSize { break }
-            offset += page.items.count
-            try? await Task.sleep(nanoseconds: throttleNS)
+        // 4. Page the artists and save them.
+        let artists = try await walkPage(&st).filter { Self.isWalkEntry($0.item) }
+        for artist in artists {
+            try await sink.upsertWalkArtist(name: artist.item.title, imageKey: artist.item.imageKey)
+            st.artists += 1
         }
+        progress(st.progress("indexed \(st.artists) artists"))
 
-        // Bulk-upsert artists by batches of pageSize so the sink sees periodic
-        // commits even if the per-artist drill loop runs long.
-        for batch in pendingArtists.chunked(by: pageSize) {
-            for artist in batch {
-                guard let key = artist.itemKey else { continue }
-                try? await sink.upsertWalkArtist(
-                    roonId: key,
-                    name: artist.title,
-                    imageKey: artist.imageKey,
-                    source: "library"
-                )
-                artistsUpserted += 1
-            }
-            progress(LibraryWalkProgress(
-                artistsUpserted: artistsUpserted,
-                albumsUpserted: albumsUpserted,
-                tracksUpserted: tracksUpserted,
-                currentlyAt: "indexed \(artistsUpserted) artists",
-                isComplete: false
-            ))
-        }
-
-        // 5. For each artist, drill in to find albums and (per album) tracks.
-        for artist in pendingArtists {
-            guard let artistKey = artist.itemKey else { continue }
+        // 5. Each artist's albums and tracks.
+        for (index, artist) in artists.enumerated() {
             do {
-                let albumItems = try await drillAlbumsForArtist(
-                    artistKey: artistKey,
-                    session: session,
-                    pageSize: pageSize,
-                    throttleNS: throttleNS
-                )
-                for album in albumItems {
-                    guard let albumKey = album.itemKey else { continue }
-                    try? await sink.upsertWalkAlbum(
-                        roonId: albumKey,
-                        title: album.title,
-                        artistId: artistKey,
-                        year: parseYear(album.subtitle),
-                        imageKey: album.imageKey,
-                        source: "library"
-                    )
-                    albumsUpserted += 1
+                try await walkPop(to: artistsLevel, &st)
+                let key = try await walkFreshKey(at: artist.offset, title: artist.item.title, &st)
+                try await walkDrill(key, &st)
+                try await walkArtist(named: artist.item.title, into: sink, &st)
+            } catch where Self.isSkippableWalkFailure(error) {
+                st.failures += 1
+            }
+            progress(st.progress("artist \(index + 1) of \(artists.count)"))
+        }
+        try await walkPop(to: artistsLevel, &st)
 
-                    // Drill tracks for this album.
-                    do {
-                        let trackItems = try await drillTracksForAlbum(
-                            albumKey: albumKey,
-                            session: session,
-                            pageSize: pageSize,
-                            throttleNS: throttleNS
-                        )
-                        for track in trackItems {
-                            guard let trackKey = track.itemKey else { continue }
-                            try? await sink.upsertWalkTrack(
-                                roonId: trackKey,
-                                title: track.title,
-                                albumId: albumKey,
-                                artistId: artistKey,
-                                lengthSec: parseTrackLength(track.subtitle),
-                                imageKey: track.imageKey
-                            )
-                            tracksUpserted += 1
-                        }
-                    } catch {
-                        // Tracks for this album failed; continue with next album.
-                    }
-                    try? await Task.sleep(nanoseconds: throttleNS)
+        try await sink.setWalkCompleted(at: Date())
+        progress(st.progress("complete", complete: true))
+    }
+
+    /// Reads an opened artist: its albums (directly, or under an "Albums"
+    /// row) and each album's tracks. Album drill failures are counted here.
+    private func walkArtist(named artistName: String, into sink: any LibraryWalkSink, _ st: inout WalkState) async throws {
+        var rows = try await walkPage(&st)
+        if let section = rows.first(where: { $0.item.title.lowercased() == "albums" && $0.item.hint == .list }),
+           let key = section.item.itemKey {
+            try await walkDrill(key, &st)
+            rows = try await walkPage(&st)
+        }
+        let albumsLevel = st.level
+        let albums = rows.filter { Self.isWalkEntry($0.item) && $0.item.hint != .actionList }
+
+        for album in albums {
+            try await sink.upsertWalkAlbum(
+                title: album.item.title, artistName: artistName,
+                year: parseYear(album.item.subtitle), imageKey: album.item.imageKey)
+            st.albums += 1
+            do {
+                try await walkPop(to: albumsLevel, &st)
+                let key = try await walkFreshKey(at: album.offset, title: album.item.title, &st)
+                try await walkDrill(key, &st)
+                let tracks = try await walkPage(&st).filter { Self.isWalkEntry($0.item) && $0.item.hint != .action }
+                for track in tracks {
+                    try await sink.upsertWalkTrack(
+                        title: Self.stripTrackNumber(track.item.title), albumTitle: album.item.title,
+                        artistName: artistName, lengthSec: parseTrackLength(track.item.subtitle),
+                        imageKey: track.item.imageKey)
+                    st.tracks += 1
                 }
-                progress(LibraryWalkProgress(
-                    artistsUpserted: artistsUpserted,
-                    albumsUpserted: albumsUpserted,
-                    tracksUpserted: tracksUpserted,
-                    currentlyAt: "Albums by \(artist.title)",
-                    isComplete: false
-                ))
-            } catch {
-                // Drill into this artist failed; skip to next.
-                continue
-            }
-            try? await Task.sleep(nanoseconds: throttleNS)
-        }
-
-        try? await sink.setWalkCompleted(at: Date())
-        progress(LibraryWalkProgress(
-            artistsUpserted: artistsUpserted,
-            albumsUpserted: albumsUpserted,
-            tracksUpserted: tracksUpserted,
-            currentlyAt: "complete",
-            isComplete: true
-        ))
-    }
-
-    /// Drills into an artist node, looking for an "Albums" sub-section then
-    /// paging through it. Some Roon hierarchies present albums directly under
-    /// the artist node (no Albums wrapper); we handle both. Returns the album
-    /// list items (filtered to ones with item_keys).
-    private func drillAlbumsForArtist(
-        artistKey: String,
-        session: String,
-        pageSize: Int,
-        throttleNS: UInt64
-    ) async throws -> [BrowseItem] {
-        _ = try await browse(BrowseRequest(
-            hierarchy: "browse",
-            itemKey: artistKey,
-            multiSessionKey: session
-        ))
-        let firstLoad = try await load(
-            offset: 0,
-            count: pageSize,
-            hierarchy: "browse",
-            multiSessionKey: session
-        )
-        let firstItems = firstLoad.items
-
-        // If there's an explicit "Albums" sub-section, drill into it.
-        if let albumsNode = firstItems.first(where: { $0.title.lowercased() == "albums" }),
-           let albumsKey = albumsNode.itemKey {
-            _ = try await browse(BrowseRequest(
-                hierarchy: "browse",
-                itemKey: albumsKey,
-                multiSessionKey: session
-            ))
-            return try await pageAll(session: session, pageSize: pageSize, throttleNS: throttleNS)
-        }
-
-        // Otherwise: assume the artist drill returned albums directly.
-        var collected = firstItems.filter { $0.hint != .header && $0.itemKey != nil }
-        if firstLoad.items.count >= pageSize {
-            try? await Task.sleep(nanoseconds: throttleNS)
-            var offset = firstLoad.items.count
-            while true {
-                let page = try await load(
-                    offset: offset,
-                    count: pageSize,
-                    hierarchy: "browse",
-                    multiSessionKey: session
-                )
-                collected.append(contentsOf: page.items.filter { $0.hint != .header && $0.itemKey != nil })
-                if page.items.count < pageSize { break }
-                offset += page.items.count
-                try? await Task.sleep(nanoseconds: throttleNS)
+            } catch where Self.isSkippableWalkFailure(error) {
+                st.failures += 1
             }
         }
-        return collected
     }
 
-    /// Drills into an album, returning the track list items. Roon presents
-    /// album pages with header rows + a Play action_list followed by tracks;
-    /// the filter keeps anything that's not a header / not action_list.
-    private func drillTracksForAlbum(
-        albumKey: String,
-        session: String,
-        pageSize: Int,
-        throttleNS: UInt64
-    ) async throws -> [BrowseItem] {
-        _ = try await browse(BrowseRequest(
-            hierarchy: "browse",
-            itemKey: albumKey,
-            multiSessionKey: session
-        ))
-        let all = try await pageAll(session: session, pageSize: pageSize, throttleNS: throttleNS)
-        return all.filter { $0.hint != .actionList && $0.hint != .header && $0.itemKey != nil }
+    /// Rows a walk saves: not headers, not "Play Artist"/"Play Album", and
+    /// with a key to open.
+    private static func isWalkEntry(_ item: BrowseItem) -> Bool {
+        item.hint != .header && item.itemKey != nil
+            && !BrowseAction.playNow.titleKeywords.contains(item.title.lowercased())
     }
 
-    /// Pages an open browse level until the count is exhausted.
-    private func pageAll(session: String, pageSize: Int, throttleNS: UInt64) async throws -> [BrowseItem] {
-        var collected: [BrowseItem] = []
-        var offset = 0
+    /// Roon refused or didn't open one item: count it and go on. Everything
+    /// else (transport errors, cancellation, sink errors) ends the walk.
+    private static func isSkippableWalkFailure(_ error: Error) -> Bool {
+        if case MOOTransport.TransportError.completedNonSuccess = error { return true }
+        return error is WalkDrillNotAList || error is DecodingError
+    }
+
+    /// Waits until the next request may go out, then marks it sent.
+    private func walkPace(_ st: inout WalkState) async throws {
+        try Task.checkCancellation()
+        let clock = ContinuousClock()
+        if let last = st.lastRequest {
+            let next = last.advanced(by: walkRequestInterval)
+            if clock.now < next { try await Task.sleep(until: next, clock: clock) }
+        }
+        st.lastRequest = clock.now
+    }
+
+    private func walkBrowse(_ request: BrowseRequest, _ st: inout WalkState) async throws -> BrowseResponse {
+        try await walkPace(&st)
+        return try await browse(request)
+    }
+
+    private func walkLoad(offset: Int, count: Int, _ st: inout WalkState) async throws -> BrowseLoadResponse {
+        try await walkPace(&st)
+        return try await load(offset: offset, count: count, hierarchy: "browse", multiSessionKey: st.session)
+    }
+
+    /// Opens `key` from the current list.
+    private func walkDrill(_ key: String, _ st: inout WalkState) async throws {
+        let r = try await walkBrowse(BrowseRequest(hierarchy: "browse", itemKey: key, multiSessionKey: st.session), &st)
+        guard r.isError != true, r.action == "list" else { throw WalkDrillNotAList() }
+        st.level = r.list?.level ?? st.level + 1
+    }
+
+    /// Pops back up to `level`; a no-op when already there.
+    private func walkPop(to level: Int, _ st: inout WalkState) async throws {
+        guard st.level > level else { return }
+        let r = try await walkBrowse(BrowseRequest(
+            hierarchy: "browse", popLevels: st.level - level, multiSessionKey: st.session), &st)
+        st.level = r.list?.level ?? level
+        guard st.level == level else {
+            throw BrowseError.protocolViolation("walk: popped to level \(st.level), wanted \(level)")
+        }
+    }
+
+    /// Re-reads the row at `offset` of the current list for a key that is
+    /// valid now. Throws `WalkDrillNotAList` when the row is gone or renamed.
+    private func walkFreshKey(at offset: Int, title: String, _ st: inout WalkState) async throws -> String {
+        let page = try await walkLoad(offset: offset, count: 1, &st)
+        guard let row = page.items.first, row.title == title, let key = row.itemKey else {
+            throw WalkDrillNotAList()
+        }
+        return key
+    }
+
+    /// Pages the current list to its end; each row keeps its offset in the list.
+    private func walkPage(_ st: inout WalkState) async throws -> [(offset: Int, item: BrowseItem)] {
+        let pageSize = 100
+        var rows: [(offset: Int, item: BrowseItem)] = []
         while true {
-            let page = try await load(
-                offset: offset,
-                count: pageSize,
-                hierarchy: "browse",
-                multiSessionKey: session
-            )
-            collected.append(contentsOf: page.items)
+            let page = try await walkLoad(offset: rows.count, count: pageSize, &st)
+            let start = rows.count
+            rows.append(contentsOf: page.items.enumerated().map { (start + $0.offset, $0.element) })
             if page.items.count < pageSize { break }
-            offset += page.items.count
-            try? await Task.sleep(nanoseconds: throttleNS)
+            if let total = page.list?.count, rows.count >= total { break }
         }
-        return collected
+        return rows
     }
 
     /// Best-effort year parse from album subtitles like "2019" or "2019 / Indie".
@@ -1425,18 +1385,5 @@ public actor BrowseService {
             return a
         }
         return nil
-    }
-}
-
-private extension Array {
-    func chunked(by size: Int) -> [[Element]] {
-        guard size > 0 else { return [self] }
-        var out: [[Element]] = []
-        var i = 0
-        while i < count {
-            out.append(Array(self[i..<Swift.min(i + size, count)]))
-            i += size
-        }
-        return out
     }
 }

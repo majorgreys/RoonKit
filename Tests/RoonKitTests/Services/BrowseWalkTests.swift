@@ -1,27 +1,25 @@
 import XCTest
 @testable import RoonKit
 
-/// Captures every call into LibraryWalkSink for later assertion. Each upsert
-/// also records an "events" entry so tests can assert ordering (artists
-/// before albums, albums before tracks).
+/// Captures every call into LibraryWalkSink for later assertion.
 final actor RecordingWalkSink: LibraryWalkSink {
-    struct ArtistRow: Equatable { let roonId: String; let name: String; let imageKey: String?; let source: String }
-    struct AlbumRow: Equatable { let roonId: String; let title: String; let artistId: String?; let year: Int?; let imageKey: String?; let source: String }
-    struct TrackRow: Equatable { let roonId: String; let title: String; let albumId: String?; let artistId: String?; let lengthSec: Int?; let imageKey: String? }
+    struct ArtistRow: Equatable, Hashable { let name: String; let imageKey: String? }
+    struct AlbumRow: Equatable, Hashable { let title: String; let artistName: String; let year: Int?; let imageKey: String? }
+    struct TrackRow: Equatable, Hashable { let title: String; let albumTitle: String; let artistName: String; let lengthSec: Int?; let imageKey: String? }
 
     private(set) var artists: [ArtistRow] = []
     private(set) var albums: [AlbumRow] = []
     private(set) var tracks: [TrackRow] = []
     private(set) var completedAt: Date?
 
-    func upsertWalkArtist(roonId: String, name: String, imageKey: String?, source: String) async throws {
-        artists.append(ArtistRow(roonId: roonId, name: name, imageKey: imageKey, source: source))
+    func upsertWalkArtist(name: String, imageKey: String?) async throws {
+        artists.append(ArtistRow(name: name, imageKey: imageKey))
     }
-    func upsertWalkAlbum(roonId: String, title: String, artistId: String?, year: Int?, imageKey: String?, source: String) async throws {
-        albums.append(AlbumRow(roonId: roonId, title: title, artistId: artistId, year: year, imageKey: imageKey, source: source))
+    func upsertWalkAlbum(title: String, artistName: String, year: Int?, imageKey: String?) async throws {
+        albums.append(AlbumRow(title: title, artistName: artistName, year: year, imageKey: imageKey))
     }
-    func upsertWalkTrack(roonId: String, title: String, albumId: String?, artistId: String?, lengthSec: Int?, imageKey: String?) async throws {
-        tracks.append(TrackRow(roonId: roonId, title: title, albumId: albumId, artistId: artistId, lengthSec: lengthSec, imageKey: imageKey))
+    func upsertWalkTrack(title: String, albumTitle: String, artistName: String, lengthSec: Int?, imageKey: String?) async throws {
+        tracks.append(TrackRow(title: title, albumTitle: albumTitle, artistName: artistName, lengthSec: lengthSec, imageKey: imageKey))
     }
     func setWalkCompleted(at date: Date) async throws {
         completedAt = date
@@ -29,202 +27,242 @@ final actor RecordingWalkSink: LibraryWalkSink {
 }
 
 final class BrowseWalkTests: XCTestCase {
+    typealias Node = FakeBrowseServer.Node
 
-    // Models a Roon top-level browse load with a "Library" entry.
-    private let topLoadJSON = #"""
-    {
-      "items": [
-        { "title": "Library",  "subtitle": null, "image_key": null, "item_key": "k-library", "hint": "list" },
-        { "title": "Settings", "subtitle": null, "image_key": null, "item_key": "k-settings", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Browse", "count": 2, "level": 0, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let libraryLoadJSON = #"""
-    {
-      "items": [
-        { "title": "Artists", "subtitle": null, "image_key": null, "item_key": "k-artists", "hint": "list" },
-        { "title": "Albums",  "subtitle": null, "image_key": null, "item_key": "k-albums",  "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Library", "count": 2, "level": 1, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let artistsListJSON = #"""
-    {
-      "items": [
-        { "title": "Big Thief", "subtitle": "12 albums", "image_key": "img-bt", "item_key": "k-art-bt",  "hint": "list" },
-        { "title": "Brian Eno", "subtitle": "20 albums", "image_key": "img-be", "item_key": "k-art-eno", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Artists", "count": 2, "level": 2, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let artistDrillBrowseJSON = #"""
-    { "action": "list", "list": { "title": "Big Thief", "count": 1, "level": 3, "subtitle": null, "image_key": null, "hint": null } }
-    """#
-
-    private let artistDrillLoadJSON_BT = #"""
-    {
-      "items": [
-        { "title": "Albums", "subtitle": null, "image_key": null, "item_key": "k-bt-albums", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Big Thief", "count": 1, "level": 3, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let albumsListJSON_BT = #"""
-    {
-      "items": [
-        { "title": "Two Hands", "subtitle": "2019", "image_key": "img-th", "item_key": "k-alb-th", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Albums", "count": 1, "level": 4, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let albumDrillBrowseJSON = #"""
-    { "action": "list", "list": { "title": "Two Hands", "count": 2, "level": 5, "subtitle": null, "image_key": null, "hint": null } }
-    """#
-
-    private let albumLoadJSON_TH = #"""
-    {
-      "items": [
-        { "title": "Rock and Sing", "subtitle": "3:42", "image_key": null, "item_key": "k-tr-rs", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Two Hands", "count": 1, "level": 5, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let artistDrillLoadJSON_Eno = #"""
-    {
-      "items": [
-        { "title": "Albums", "subtitle": null, "image_key": null, "item_key": "k-eno-albums", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Brian Eno", "count": 1, "level": 3, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let albumsListJSON_Eno = #"""
-    {
-      "items": [
-        { "title": "Music for Airports", "subtitle": "1978", "image_key": "img-mfa", "item_key": "k-alb-mfa", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Albums", "count": 1, "level": 4, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let albumLoadJSON_MFA = #"""
-    {
-      "items": [
-        { "title": "1/1", "subtitle": "17:35", "image_key": null, "item_key": "k-tr-11", "hint": "list" }
-      ],
-      "offset": 0,
-      "list": { "title": "Music for Airports", "count": 1, "level": 5, "subtitle": null, "image_key": null, "hint": null }
-    }
-    """#
-
-    private let listBrowseJSON = #"""
-    { "action": "list", "list": { "title": "x", "count": 1, "level": 1, "subtitle": null, "image_key": null, "hint": null } }
-    """#
-
-    /// Builds the full reply sequence for a 2-artist / 1-album-each / 1-track-each walk.
-    private func walkScript() -> [MOOScriptStep] {
-        return [
-            // Anchor at top
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(listBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(topLoadJSON.utf8)),
-            // Drill into Library
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(listBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(libraryLoadJSON.utf8)),
-            // Drill into Artists, page through
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(listBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(artistsListJSON.utf8)),
-            // Big Thief: drill artist → load artist → (no Albums section, items < pageSize, paging stops)
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(artistDrillBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(artistDrillLoadJSON_BT.utf8)),
-            // Big Thief: drill into Albums sub-section, page → albums list
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(listBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(albumsListJSON_BT.utf8)),
-            // Big Thief: Two Hands → drill album → load tracks
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(albumDrillBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(albumLoadJSON_TH.utf8)),
-            // Brian Eno: drill artist → load artist
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(artistDrillBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(artistDrillLoadJSON_Eno.utf8)),
-            // Brian Eno: drill albums sub-section
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(listBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(albumsListJSON_Eno.utf8)),
-            // Brian Eno: Music for Airports → drill album → load tracks
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/browse", with: Data(albumDrillBrowseJSON.utf8)),
-            MOOScriptStep.reply(path: "com.roonlabs.browse:1/load",   with: Data(albumLoadJSON_MFA.utf8)),
-        ]
+    private struct Harness {
+        let mock: MockMOOSocket
+        let svc: BrowseService
+        let server: FakeBrowseServer
+        let sink: RecordingWalkSink
     }
 
-    func test_walkLibrary_indexesArtistsAlbumsAndTracks() async throws {
+    private func harness(_ root: Node, paced: Bool = false) async throws -> Harness {
         let mock = MockMOOSocket()
-        let transport = MOOTransport(socket: mock)
+        let transport = MOOTransport(socket: mock, requestTimeout: 5)
         try await transport.connect()
         let svc = BrowseService(transport: transport)
-        let sink = RecordingWalkSink()
+        if !paced { await svc.setWalkRequestInterval(.zero) }
+        let server = FakeBrowseServer(socket: mock, browse: root)
+        await server.start()
+        return Harness(mock: mock, svc: svc, server: server, sink: RecordingWalkSink())
+    }
 
-        let scripter = MOOScripter(socket: mock)
-        async let scriptDone: Void = scripter.run(walkScript())
+    /// Two artists, each with two albums of two tracks.
+    private func twoByTwoByTwo() -> Node {
+        .library(artists: [
+            .artist("Big Thief", albums: [
+                .album("Two Hands", artist: "Big Thief", tracks: ["Rock and Sing", "Forgotten Eyes"]),
+                .album("U.F.O.F.", artist: "Big Thief", tracks: ["Contact", "UFOF"]),
+            ]),
+            .artist("Brian Eno", albums: [
+                .album("Music for Airports", artist: "Brian Eno", tracks: ["1/1", "2/1"]),
+                .album("Another Green World", artist: "Brian Eno", tracks: ["Sky Saw", "Over Fire Island"]),
+            ]),
+        ])
+    }
 
-        try await svc.walkLibrary(into: sink)
-        try await scriptDone
+    // MARK: - Walk shape
 
-        let artistList = await sink.artists
-        let albumList  = await sink.albums
-        let trackList  = await sink.tracks
-        let completedAt = await sink.completedAt
+    func test_walk_savesEveryAlbumsTracks() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
 
-        XCTAssertEqual(Set(artistList.map(\.roonId)), ["k-art-bt", "k-art-eno"])
-        XCTAssertEqual(artistList.allSatisfy { $0.source == "library" }, true)
-        XCTAssertEqual(Set(albumList.map(\.roonId)), ["k-alb-th", "k-alb-mfa"])
-        XCTAssertEqual(Set(albumList.compactMap(\.year)), [2019, 1978])
-        // Album → artist linkage
-        let th = albumList.first { $0.roonId == "k-alb-th" }
-        XCTAssertEqual(th?.artistId, "k-art-bt")
-        XCTAssertEqual(Set(trackList.map(\.roonId)), ["k-tr-rs", "k-tr-11"])
-        // Track → album linkage
-        let rs = trackList.first { $0.roonId == "k-tr-rs" }
-        XCTAssertEqual(rs?.albumId, "k-alb-th")
-        XCTAssertEqual(rs?.artistId, "k-art-bt")
-        // 3:42 = 222s
-        XCTAssertEqual(rs?.lengthSec, 222)
+        try await h.svc.walkLibrary(into: h.sink)
+
+        let artists = await h.sink.artists
+        let albums = await h.sink.albums
+        let tracks = await h.sink.tracks
+        XCTAssertEqual(artists.map(\.name).sorted(), ["Big Thief", "Brian Eno"])
+        XCTAssertEqual(Set(albums.map { "\($0.artistName)|\($0.title)" }), [
+            "Big Thief|Two Hands", "Big Thief|U.F.O.F.",
+            "Brian Eno|Music for Airports", "Brian Eno|Another Green World",
+        ])
+        XCTAssertEqual(albums.count, 4)
+        XCTAssertEqual(Set(tracks.map { "\($0.artistName)|\($0.albumTitle)|\($0.title)" }), [
+            "Big Thief|Two Hands|Rock and Sing", "Big Thief|Two Hands|Forgotten Eyes",
+            "Big Thief|U.F.O.F.|Contact", "Big Thief|U.F.O.F.|UFOF",
+            "Brian Eno|Music for Airports|1/1", "Brian Eno|Music for Airports|2/1",
+            "Brian Eno|Another Green World|Sky Saw", "Brian Eno|Another Green World|Over Fire Island",
+        ])
+        XCTAssertEqual(tracks.count, 8)
+        let completedAt = await h.sink.completedAt
         XCTAssertNotNil(completedAt)
     }
 
-    func test_walkLibrary_emitsCompletionProgress() async throws {
-        let mock = MockMOOSocket()
-        let transport = MOOTransport(socket: mock)
-        try await transport.connect()
-        let svc = BrowseService(transport: transport)
-        let sink = RecordingWalkSink()
+    func test_walk_neverReusesAKeyFromAnotherLevel() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
 
-        let collector = ProgressCollector()
-        let scripter = MOOScripter(socket: mock)
-        async let scriptDone: Void = scripter.run(walkScript())
-        try await svc.walkLibrary(into: sink) { p in
-            collector.append(p)
+        try await h.svc.walkLibrary(into: h.sink)
+
+        let invalid = await h.server.invalidItemKeys
+        XCTAssertEqual(invalid.count, 0, "walk sent stale keys: \(invalid)")
+    }
+
+    func test_walk_pagesArtistsAfterPoppingBack() async throws {
+        let artists: [Node] = (0..<150).map { i in
+            let name = String(format: "Artist %03d", i)
+            return .artist(name, albums: [.album("Album \(i)", artist: name, tracks: ["Track \(i)"])])
         }
-        try await scriptDone
+        let h = try await harness(.library(artists: artists))
+        defer { Task { await h.server.stop() } }
+
+        try await h.svc.walkLibrary(into: h.sink)
+
+        let savedArtists = await h.sink.artists
+        let savedAlbums = await h.sink.albums
+        let savedTracks = await h.sink.tracks
+        XCTAssertEqual(Set(savedArtists.map(\.name)).count, 150)
+        XCTAssertEqual(savedAlbums.count, 150)
+        XCTAssertEqual(Set(savedAlbums.map(\.title)).count, 150)
+        XCTAssertEqual(savedTracks.count, 150)
+        XCTAssertTrue(savedAlbums.allSatisfy { a in a.title == "Album \(Int(a.artistName.dropFirst(7))!)" })
+        let invalid = await h.server.invalidItemKeys
+        XCTAssertEqual(invalid, [])
+    }
+
+    func test_walk_pacesRequestsAtMostTenASecond() async throws {
+        let h = try await harness(.library(artists: [
+            .artist("Big Thief", albums: [.album("Two Hands", artist: "Big Thief", tracks: ["Rock and Sing"])]),
+        ]), paced: true)
+        defer { Task { await h.server.stop() } }
+
+        let started = ContinuousClock.now
+        try await h.svc.walkLibrary(into: h.sink)
+        let elapsed = ContinuousClock.now - started
+
+        let requests = await h.server.requestCount
+        XCTAssertGreaterThan(requests, 5)
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(100 * (requests - 1)))
+    }
+
+    // MARK: - Errors
+
+    func test_walk_countsFailedDrillAndContinues() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
+        await h.server.failDrill(of: "U.F.O.F.")
+        let collector = ProgressCollector()
+
+        try await h.svc.walkLibrary(into: h.sink) { collector.append($0) }
+
+        let tracks = await h.sink.tracks
+        XCTAssertEqual(Set(tracks.map(\.albumTitle)), ["Two Hands", "Music for Airports", "Another Green World"])
+        XCTAssertEqual(tracks.count, 6)
+        let last = collector.snapshot().last
+        XCTAssertEqual(last?.failures, 1)
+        XCTAssertEqual(last?.isComplete, true)
+        let completedAt = await h.sink.completedAt
+        XCTAssertNotNil(completedAt)
+        let invalid = await h.server.invalidItemKeys
+        XCTAssertEqual(invalid, [])
+    }
+
+    func test_walk_lostConnectionEndsWithoutCompletion() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
+        await h.server.closeSocket(atRequest: 14)
+        let collector = ProgressCollector()
+
+        do {
+            try await h.svc.walkLibrary(into: h.sink) { collector.append($0) }
+            XCTFail("walk should throw when the connection is lost")
+        } catch {
+            XCTAssertEqual(error as? MOOTransport.TransportError, .closed)
+        }
+        let completedAt = await h.sink.completedAt
+        XCTAssertNil(completedAt)
+        XCTAssertFalse(collector.snapshot().contains { $0.isComplete })
+    }
+
+    func test_walk_cancelledEndsWithoutCompletion() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
+        await h.server.hold(atRequest: 14)
+
+        let svc = h.svc, sink = h.sink
+        let walk = Task { try await svc.walkLibrary(into: sink) }
+        let deadline = Date().addingTimeInterval(5)
+        while await h.server.requestCount < 14, Date() < deadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        walk.cancel()
+
+        do {
+            try await walk.value
+            XCTFail("walk should throw when cancelled")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "got \(error)")
+        }
+        let completedAt = await sink.completedAt
+        XCTAssertNil(completedAt)
+    }
+
+    // MARK: - Names and metadata
+
+    /// An artist page with an "Albums" sub-section, album subtitles that
+    /// carry a year and track subtitles that carry a length.
+    private func albumsSectionTree() -> Node {
+        Node.library(artists: [
+            Node("Big Thief", imageKey: "img-bt", children: [
+                Node("Albums", children: [
+                    .album("Two Hands", artist: "Big Thief", subtitle: "2019", tracks: []),
+                ]),
+            ]),
+            Node("Brian Eno", imageKey: "img-be", children: [
+                Node("Albums", children: [
+                    .album("Music for Airports", artist: "Brian Eno", subtitle: "1978", tracks: []),
+                ]),
+            ]),
+        ])
+        .withTracks([
+            "Two Hands": [Node("1. Rock and Sing", subtitle: "3:42")],
+            "Music for Airports": [Node("1. 1/1", subtitle: "17:35")],
+        ])
+    }
+
+    func test_walkLibrary_indexesArtistsAlbumsAndTracks() async throws {
+        let h = try await harness(albumsSectionTree())
+        defer { Task { await h.server.stop() } }
+
+        try await h.svc.walkLibrary(into: h.sink)
+
+        let artistList = await h.sink.artists
+        let albumList = await h.sink.albums
+        let trackList = await h.sink.tracks
+        let completedAt = await h.sink.completedAt
+
+        XCTAssertEqual(Set(artistList), [
+            .init(name: "Big Thief", imageKey: "img-bt"),
+            .init(name: "Brian Eno", imageKey: "img-be"),
+        ])
+        XCTAssertEqual(Set(albumList.map(\.title)), ["Two Hands", "Music for Airports"])
+        XCTAssertEqual(Set(albumList.compactMap(\.year)), [2019, 1978])
+        XCTAssertEqual(albumList.first { $0.title == "Two Hands" }?.artistName, "Big Thief")
+        XCTAssertEqual(Set(trackList.map(\.title)), ["Rock and Sing", "1/1"])
+        let rs = trackList.first { $0.title == "Rock and Sing" }
+        XCTAssertEqual(rs?.albumTitle, "Two Hands")
+        XCTAssertEqual(rs?.artistName, "Big Thief")
+        XCTAssertEqual(rs?.lengthSec, 222)  // 3:42
+        XCTAssertNotNil(completedAt)
+        let invalid = await h.server.invalidItemKeys
+        XCTAssertEqual(invalid, [])
+    }
+
+    func test_walkLibrary_emitsCompletionProgress() async throws {
+        let h = try await harness(albumsSectionTree())
+        defer { Task { await h.server.stop() } }
+        let collector = ProgressCollector()
+
+        try await h.svc.walkLibrary(into: h.sink) { collector.append($0) }
 
         let observed = collector.snapshot()
         XCTAssertTrue(observed.last?.isComplete ?? false, "final progress must be isComplete:true")
-        // Final counts on the completion event must match upserted counts.
         XCTAssertEqual(observed.last?.artistsUpserted, 2)
         XCTAssertEqual(observed.last?.albumsUpserted, 2)
         XCTAssertEqual(observed.last?.tracksUpserted, 2)
+        XCTAssertEqual(observed.last?.failures, 0)
+        XCTAssertEqual(observed.filter(\.isComplete).count, 1)
     }
 
     // Thread-safe collector for the progress callback.
@@ -239,5 +277,18 @@ final class BrowseWalkTests: XCTestCase {
             lock.lock(); defer { lock.unlock() }
             return rows
         }
+    }
+}
+
+private extension FakeBrowseServer.Node {
+    /// Replaces the rows after "Play Album" of every album named in `tracks`.
+    func withTracks(_ tracks: [String: [FakeBrowseServer.Node]]) -> FakeBrowseServer.Node {
+        var copy = self
+        if let rows = tracks[title], let first = children?.first {
+            copy.children = [first] + rows
+        } else {
+            copy.children = children?.map { $0.withTracks(tracks) }
+        }
+        return copy
     }
 }
