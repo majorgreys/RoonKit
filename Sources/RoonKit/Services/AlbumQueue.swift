@@ -69,7 +69,9 @@ public enum AlbumQueueError: Error, Equatable {
     /// not an `action_list` row (such a row is never opened with a zone), or
     /// its action list would not open.
     case actionNotFound(track: AlbumTrack, wanted: [String], available: [String], queued: [AlbumTrack])
-    /// Roon answered the press with an error.
+    /// Roon answered the press with an error, or with a list (the press
+    /// opened something instead of running an action). `message` is the
+    /// reply's message, if any.
     case actionRejected(track: AlbumTrack, message: String?, queued: [AlbumTrack])
     /// The zone's current queue item changed during an Add Next run (seen
     /// by the check before a press, or the one after the last press), so

@@ -1129,7 +1129,8 @@ public actor BrowseService {
     ///
     /// Errors after the first press carry the tracks already queued, in album
     /// order; nothing is rolled back. A press answered with a non-error
-    /// message counts as queued. Any other failure (transport error, timeout,
+    /// message counts as queued; one answered with an error or a list is
+    /// `AlbumQueueError.actionRejected`. Any other failure (transport error, timeout,
     /// a throwing `queueState`, cancellation) propagates unchanged until a
     /// press has been sent, and becomes `AlbumQueueError.interrupted` after.
     /// Only `action_list` track rows are opened with the zone.
@@ -1225,7 +1226,9 @@ public actor BrowseService {
                     hierarchy: "search", itemKey: actionKey,
                     zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
                 inFlight = nil
-                if reply.isError == true {
+                // A list reply means the press opened something instead of
+                // running an action: treat it like an error, not as queued.
+                if reply.isError == true || reply.action == "list" {
                     throw AlbumQueueError.actionRejected(track: track, message: reply.message, queued: inAlbumOrder())
                 }
                 queued.append(track)

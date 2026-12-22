@@ -215,6 +215,17 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertEqual(try pressBodies(f, scripter).count, 2)
     }
 
+    func test_queue_pressListReply_isRejected_notQueued() async throws {
+        let f = try AlbumActionsFixture.load()
+        let list = #"{"action":"list","list":{"title":"Queue","count":2,"level":3}}"#
+        let steps = queueSteps(f, [1, 2]) { $0 == 2 ? list : #"{"action":"none"}"# }
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .actionRejected(
+            track: track(f, 2), message: nil, queued: [track(f, 1)]))
+        XCTAssertEqual(queueError(outcome)?.queued, [track(f, 1)])
+        XCTAssertEqual(try pressBodies(f, scripter).count, 2)
+    }
+
     func test_queue_pressNonErrorMessage_countsAsQueued() async throws {
         let f = try AlbumActionsFixture.load()
         let n = f.trackTitles.count
