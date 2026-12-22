@@ -1115,7 +1115,9 @@ public actor BrowseService {
     /// order when nothing follows the current item, else add next in reverse.
     /// Errors after the first press carry the tracks already queued; nothing
     /// is rolled back. A press answered with a non-error message counts as
-    /// queued.
+    /// queued. A transport failure after a press has been sent becomes
+    /// `AlbumQueueError.interrupted`; before that it propagates unchanged.
+    /// Only `action_list` track rows are opened with the zone.
     public func queueAlbumTracks(
         title: String, artist: String?, imageKey: ImageKey?,
         from: Int, zone: ZoneID, mode: AlbumQueueMode = .auto,
@@ -1147,39 +1149,60 @@ public actor BrowseService {
         func inAlbumOrder() -> [AlbumTrack] { queued.sorted { $0.position < $1.position } }
 
         var rows = initial.rows
-        for (index, track) in order.enumerated() {
-            if index > 0 {
-                guard let again = try await albumTrackRows(
-                    title: title, artist: artist, imageKey: imageKey, session: session),
-                      again.rows.map({ Self.stripTrackNumber($0.title) }) == titles else {
-                    throw AlbumQueueError.albumPageChanged(queued: inAlbumOrder())
+        var pressSent = false
+        var inFlight: AlbumTrack?
+        do {
+            for (index, track) in order.enumerated() {
+                if index > 0 {
+                    guard let again = try await albumTrackRows(
+                        title: title, artist: artist, imageKey: imageKey, session: session),
+                          again.rows.map({ Self.stripTrackNumber($0.title) }) == titles else {
+                        throw AlbumQueueError.albumPageChanged(queued: inAlbumOrder())
+                    }
+                    rows = again.rows
                 }
-                rows = again.rows
+                // Opening a row with the zone runs it if it is an action, so
+                // only open `action_list` rows.
+                let row = rows[track.position - 1]
+                guard row.hint == .actionList, let rowKey = row.itemKey else {
+                    throw AlbumQueueError.actionNotFound(
+                        track: track, wanted: labels, available: [], queued: inAlbumOrder())
+                }
+                let opened = try await browse(BrowseRequest(
+                    hierarchy: "search", itemKey: rowKey,
+                    zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
+                guard !isFailedBrowse(opened), opened.action == "list" else {
+                    throw AlbumQueueError.actionNotFound(
+                        track: track, wanted: labels, available: [], queued: inAlbumOrder())
+                }
+                // A track's action list is a handful of rows (the capture has
+                // four), so one page of `load`'s default 100 holds all of it.
+                let actions = try await load(hierarchy: "search", multiSessionKey: session).items
+                    .filter { $0.hint == .action }
+                guard let actionKey = actions.first(where: {
+                    $0.itemKey != nil && labels.contains($0.title.lowercased())
+                })?.itemKey else {
+                    throw AlbumQueueError.actionNotFound(
+                        track: track, wanted: labels, available: actions.map(\.title), queued: inAlbumOrder())
+                }
+                inFlight = track
+                pressSent = true
+                let reply = try await browse(BrowseRequest(
+                    hierarchy: "search", itemKey: actionKey,
+                    zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
+                inFlight = nil
+                if reply.isError == true {
+                    throw AlbumQueueError.actionRejected(track: track, message: reply.message, queued: inAlbumOrder())
+                }
+                queued.append(track)
             }
-            guard let rowKey = rows[track.position - 1].itemKey else {
-                throw AlbumQueueError.actionNotFound(track: track, wanted: labels, available: [], queued: inAlbumOrder())
-            }
-            let opened = try await browse(BrowseRequest(
-                hierarchy: "search", itemKey: rowKey,
-                zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
-            guard !isFailedBrowse(opened), opened.action == "list" else {
-                throw AlbumQueueError.actionNotFound(track: track, wanted: labels, available: [], queued: inAlbumOrder())
-            }
-            let actions = try await load(hierarchy: "search", multiSessionKey: session).items
-                .filter { $0.hint == .action }
-            guard let actionKey = actions.first(where: {
-                $0.itemKey != nil && labels.contains($0.title.lowercased())
-            })?.itemKey else {
-                throw AlbumQueueError.actionNotFound(
-                    track: track, wanted: labels, available: actions.map(\.title), queued: inAlbumOrder())
-            }
-            let reply = try await browse(BrowseRequest(
-                hierarchy: "search", itemKey: actionKey,
-                zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
-            if reply.isError == true {
-                throw AlbumQueueError.actionRejected(track: track, message: reply.message, queued: inAlbumOrder())
-            }
-            queued.append(track)
+        } catch let error as AlbumQueueError {
+            throw error
+        } catch {
+            // Nothing was sent that could have changed the queue: rethrow as is.
+            guard pressSent else { throw error }
+            throw AlbumQueueError.interrupted(
+                reason: String(describing: error), queued: inAlbumOrder(), uncertain: inFlight)
         }
         return AlbumQueueResult(album: initial.album.title, mode: resolved, queued: inAlbumOrder())
     }

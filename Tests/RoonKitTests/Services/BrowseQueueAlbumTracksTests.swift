@@ -222,6 +222,103 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertEqual(try outcome.get().queued, (1...n).map { track(f, $0) })
     }
 
+    // MARK: - Unsafe rows and failures
+
+    /// `page` with the row for `position` replaced by `transform(row)`.
+    private func page(_ page: BrowseLoadResponse, position: Int, _ transform: (BrowseItem) -> BrowseItem) -> BrowseLoadResponse {
+        var rowIndex = 0
+        let items = page.items.map { item -> BrowseItem in
+            guard item.hint != .header, item.title.lowercased() != "play album" else { return item }
+            rowIndex += 1
+            return rowIndex == position ? transform(item) : item
+        }
+        return BrowseLoadResponse(items: items, offset: page.offset, list: page.list)
+    }
+
+    private func withHint(_ hint: BrowseHint?) -> (BrowseItem) -> BrowseItem {
+        { BrowseItem(title: $0.title, subtitle: $0.subtitle, imageKey: $0.imageKey, itemKey: $0.itemKey, hint: hint) }
+    }
+
+    private let failed = Data(#"{"message":"boom"}"#.utf8)
+
+    func test_queue_targetRowIsAction_neverOpensItWithZone() async throws {
+        let f = try AlbumActionsFixture.load()
+        let actionRow = page(f.albumPageLoad, position: 1, withHint(.action))
+        let (outcome, scripter) = try await run(f, from: 1, steps: f.lookupSteps(albumPage: actionRow))
+        XCTAssertEqual(queueError(outcome), .actionNotFound(
+            track: track(f, 1), wanted: AlbumQueueLabels.append, available: [], queued: []))
+        XCTAssertTrue(try zoneBodies(scripter).isEmpty)
+    }
+
+    func test_queue_laterRowIsAction_stopsWithQueued() async throws {
+        let f = try AlbumActionsFixture.load()
+        let reopened = page(f.albumPageReopenedLoad, position: 2, withHint(.action))
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + f.lookupSteps(albumPage: reopened)
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .actionNotFound(
+            track: track(f, 2), wanted: AlbumQueueLabels.append, available: [], queued: [track(f, 1)]))
+        XCTAssertEqual(try zoneBodies(scripter).count, 2) // track 1's row open and press only
+    }
+
+    func test_queue_rowWithoutItemKey_throwsWithoutZone() async throws {
+        let f = try AlbumActionsFixture.load()
+        let keyless = page(f.albumPageLoad, position: 1) {
+            BrowseItem(title: $0.title, subtitle: $0.subtitle, imageKey: $0.imageKey, itemKey: nil, hint: $0.hint)
+        }
+        let (outcome, scripter) = try await run(f, from: 1, steps: f.lookupSteps(albumPage: keyless))
+        XCTAssertEqual(queueError(outcome), .actionNotFound(
+            track: track(f, 1), wanted: AlbumQueueLabels.append, available: [], queued: []))
+        XCTAssertTrue(try zoneBodies(scripter).isEmpty)
+    }
+
+    func test_queue_trackRowBrowseFails_reportsActionNotFound() async throws {
+        let f = try AlbumActionsFixture.load()
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
+            + [AlbumActionsFixture.pressStep(#"{"action":"message","message":"Nope","is_error":true}"#)]
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        XCTAssertEqual(queueError(outcome), .actionNotFound(
+            track: track(f, 2), wanted: AlbumQueueLabels.append, available: [], queued: [track(f, 1)]))
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
+    }
+
+    func test_queue_transportErrorBeforeFirstPress_propagates() async throws {
+        let f = try AlbumActionsFixture.load()
+        let steps = f.lookupSteps() + [.reply(path: browsePath, with: failed, status: "InvalidRequest")]
+        let (outcome, _) = try await run(f, from: 1, steps: steps)
+        guard case .failure(let error) = outcome else { return XCTFail("expected failure") }
+        XCTAssertNil(error as? AlbumQueueError, "got \(error)")
+    }
+
+    func test_queue_transportErrorOnRelookup_isInterrupted_noUncertain() async throws {
+        let f = try AlbumActionsFixture.load()
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + [.reply(path: browsePath, with: failed, status: "InvalidRequest")]
+        let (outcome, _) = try await run(f, from: 1, steps: steps)
+        guard case .interrupted(let reason, let queued, let uncertain)? = queueError(outcome) else {
+            return XCTFail("expected interrupted, got \(outcome)")
+        }
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertEqual(queued, [track(f, 1)])
+        XCTAssertNil(uncertain)
+        XCTAssertEqual(queueError(outcome)?.queued, [track(f, 1)])
+    }
+
+    func test_queue_transportErrorOnPress_isInterrupted_withUncertainTrack() async throws {
+        let f = try AlbumActionsFixture.load()
+        let steps = f.lookupSteps() + f.trackActionSteps(position: 1) + [AlbumActionsFixture.pressStep()]
+            + f.lookupSteps(albumPage: f.albumPageReopenedLoad) + f.trackActionSteps(position: 2)
+            + [.reply(path: browsePath, with: failed, status: "InvalidRequest")]
+        let (outcome, scripter) = try await run(f, from: 1, steps: steps)
+        guard case .interrupted(_, let queued, let uncertain)? = queueError(outcome) else {
+            return XCTFail("expected interrupted, got \(outcome)")
+        }
+        XCTAssertEqual(queued, [track(f, 1)])
+        XCTAssertEqual(uncertain, track(f, 2))
+        XCTAssertEqual(try pressBodies(f, scripter).count, 2)
+    }
+
     // MARK: - Multi-disc (synthetic page)
 
     private func item(_ title: String, key: String? = nil, image: String? = nil, subtitle: String? = nil, hint: String = "list") -> String {

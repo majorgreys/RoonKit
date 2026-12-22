@@ -63,14 +63,23 @@ public enum AlbumQueueError: Error, Equatable {
     /// Re-opening the album between tracks found a different track list
     /// (or no album); stopped before pressing anything for the next track.
     case albumPageChanged(queued: [AlbumTrack])
-    /// The track's action list has no action titled one of `wanted`.
-    /// `available` lists its action titles (empty when it would not open).
+    /// No action titled one of `wanted` (the lowercased labels for the mode)
+    /// could be pressed for `track`. `available` lists the titles of the
+    /// track's actions; it is empty when the track's row has no item key, is
+    /// not an `action_list` row (such a row is never opened with a zone), or
+    /// its action list would not open.
     case actionNotFound(track: AlbumTrack, wanted: [String], available: [String], queued: [AlbumTrack])
     /// Roon answered the press with an error.
     case actionRejected(track: AlbumTrack, message: String?, queued: [AlbumTrack])
     /// The zone's current track changed during an Add Next run, so later
     /// tracks would land in the wrong place.
     case currentTrackChanged(queued: [AlbumTrack])
+    /// A request failed (transport error, timeout, disconnect) after at least
+    /// one press was sent. `reason` describes the underlying error. `uncertain`
+    /// is the track whose press was in flight when it failed, so it may or may
+    /// not be queued; nil when the failure came while finding or opening a
+    /// track. Failures before any press propagate unwrapped instead.
+    case interrupted(reason: String, queued: [AlbumTrack], uncertain: AlbumTrack?)
 
     /// The tracks queued before the error, in album order; empty for
     /// `albumNotFound` and `startOutOfRange`.
@@ -81,7 +90,8 @@ public enum AlbumQueueError: Error, Equatable {
         case .albumPageChanged(let queued),
              .actionNotFound(_, _, _, let queued),
              .actionRejected(_, _, let queued),
-             .currentTrackChanged(let queued):
+             .currentTrackChanged(let queued),
+             .interrupted(_, let queued, _):
             return queued
         }
     }
