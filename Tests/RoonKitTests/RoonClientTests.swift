@@ -64,11 +64,10 @@ final class RoonClientTests: XCTestCase {
         }
         let emptyList = #"{"title":"Search","count":0,"level":0}"#
         // Answers each request once until the call returns; records what it saw.
-        let responder = Task { () -> (queue: MOOMessage?, queueReads: Int, unsubscribed: Bool, browsedBeforeQueue: Bool) in
+        let responder = Task { () -> (queue: MOOMessage?, queueReads: Int, browsedBeforeQueue: Bool) in
             var answered = Set<Int>()
             var queueFrame: MOOMessage?
             var queueReads = 0
-            var unsubscribed = false
             var browsedBeforeQueue = false
             while !Task.isCancelled {
                 for frame in await mock.allSent() {
@@ -82,7 +81,6 @@ final class RoonClientTests: XCTestCase {
                         queueReads += 1
                         reply = (.continue, "Subscribed", #"{"items":[]}"#)
                     case "com.roonlabs.transport:2/unsubscribe_queue":
-                        unsubscribed = true
                         reply = nil
                     case "com.roonlabs.browse:1/browse":
                         if queueFrame == nil { browsedBeforeQueue = true }
@@ -99,7 +97,7 @@ final class RoonClientTests: XCTestCase {
                 }
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
-            return (queueFrame, queueReads, unsubscribed, browsedBeforeQueue)
+            return (queueFrame, queueReads, browsedBeforeQueue)
         }
         do {
             let result = try await call.value
@@ -107,19 +105,23 @@ final class RoonClientTests: XCTestCase {
         } catch let e as AlbumQueueError {
             XCTAssertEqual(e, .albumNotFound)
         }
-        // Give the unsubscribe (sent from a termination handler) time to go out.
+        // Give the unsubscribe (sent from a termination handler) time to go out,
+        // and check it from what was sent rather than the responder's flag.
+        var unsubscribeSent = false
         for _ in 0..<50 {
             let paths = await mock.allSent().compactMap { try? MOOMessage.parse($0).path }
-            if paths.contains("com.roonlabs.transport:2/unsubscribe_queue") { break }
+            if paths.contains("com.roonlabs.transport:2/unsubscribe_queue") {
+                unsubscribeSent = true
+                break
+            }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        try await Task.sleep(nanoseconds: 30_000_000)
         responder.cancel()
         let seen = await responder.value
         let queueFrame = seen.queue
         XCTAssertEqual(seen.queueReads, 1, "one queue read for .auto")
         XCTAssertFalse(seen.browsedBeforeQueue, "the queue is read before browsing")
-        XCTAssertTrue(seen.unsubscribed)
+        XCTAssertTrue(unsubscribeSent, "the queue subscription is unsubscribed")
         let q = try XCTUnwrap(queueFrame)
         let body = try JSONSerialization.jsonObject(with: q.body) as! [String: Any]
         XCTAssertEqual(body["zone_or_output_id"] as? String, "z1")
