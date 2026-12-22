@@ -18,14 +18,20 @@ minor versions.
   `albumHasTracks` are gone.
 - `LibraryWalkProgress` gains `failures`.
 
+### Added
+
+- `LibraryWalkError.everyDrillFailed(artists:)`, thrown by `walkLibrary` when
+  Roon listed artists but none of them could be opened.
+
 ### Fixed
 
 - `walkLibrary` reused item keys from lists it had left, so its drills
   failed. It now pops back and reads a fresh key before every drill, keeps
   real track rows, strips track numbers, and paces requests at 10 a second.
-- A drill Roon refuses, or that opens a list under another title, is counted
-  in `failures` and skipped. A lost connection or a cancellation ends the walk
-  with an error and never calls `setWalkCompleted`.
+- A drill Roon refuses, or that opens a list under another title (compared
+  trimmed and ignoring case), is counted in `failures` and skipped. A lost
+  connection, a cancellation, or every artist failing ends the walk with an
+  error and never calls `setWalkCompleted`.
 - Library-first `searchAndPlay` sent stored item keys from an earlier session,
   which Roon answered with its top level. It now searches, opens the Artists
   or Albums category with that search's keys and picks the row with the

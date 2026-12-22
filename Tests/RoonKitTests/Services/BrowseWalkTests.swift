@@ -192,6 +192,40 @@ final class BrowseWalkTests: XCTestCase {
         XCTAssertEqual(last?.isComplete, true)
     }
 
+    func test_walk_titleCheckIgnoresCaseAndWhitespace() async throws {
+        let albums: [Node] = [.album("Ninety", artist: "808 State", tracks: ["Pacific 202"])]
+        let h = try await harness(.library(artists: [.artist("808 State", albums: albums)]))
+        defer { Task { await h.server.stop() } }
+        await h.server.misroute(drillOf: "808 State", to: .artist("808 state ", albums: albums))
+        let collector = ProgressCollector()
+
+        try await h.svc.walkLibrary(into: h.sink) { collector.append($0) }
+
+        let saved = await h.sink.albums
+        XCTAssertEqual(saved.map { "\($0.artistName)|\($0.title)" }, ["808 State|Ninety"])
+        let tracks = await h.sink.tracks
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(collector.snapshot().last?.failures, 0)
+    }
+
+    func test_walk_everyArtistFailingIsNotComplete() async throws {
+        let h = try await harness(twoByTwoByTwo())
+        defer { Task { await h.server.stop() } }
+        await h.server.failDrill(of: "Big Thief")
+        await h.server.failDrill(of: "Brian Eno")
+        let collector = ProgressCollector()
+
+        do {
+            try await h.svc.walkLibrary(into: h.sink) { collector.append($0) }
+            XCTFail("a walk whose every artist failed must not complete")
+        } catch {
+            XCTAssertEqual(error as? LibraryWalkError, .everyDrillFailed(artists: 2))
+        }
+        let completedAt = await h.sink.completedAt
+        XCTAssertNil(completedAt)
+        XCTAssertFalse(collector.snapshot().contains { $0.isComplete })
+    }
+
     func test_walk_lostConnectionEndsWithoutCompletion() async throws {
         let h = try await harness(twoByTwoByTwo())
         defer { Task { await h.server.stop() } }

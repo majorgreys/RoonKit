@@ -166,6 +166,10 @@ public struct BrowseLoadResponse: Sendable, Codable, Equatable {
 public struct PlayResult: Sendable, Equatable {
     public let matchedItem: BrowseItem?
     public let action: BrowseAction
+    /// Other things the query might have meant, from the search's top level.
+    /// They are titles to show or to retry by name (`searchAndPlay` with a
+    /// more specific query), not keys to replay: their item keys belong to a
+    /// search level the session has since left.
     public let alternates: [BrowseItem]
 
     public init(matchedItem: BrowseItem?, action: BrowseAction, alternates: [BrowseItem]) {
@@ -258,6 +262,15 @@ public struct LibraryWalkProgress: Sendable, Equatable {
         self.currentlyAt = currentlyAt
         self.isComplete = isComplete
     }
+}
+
+/// Why `walkLibrary` ended without completing, besides transport errors,
+/// cancellation and sink errors (which it rethrows as they are).
+public enum LibraryWalkError: Error, Equatable {
+    /// Roon listed `artists` artists but every artist drill failed, so the
+    /// walk read no albums or tracks. It is not complete: a client that
+    /// prunes what a complete walk didn't see would empty its library.
+    case everyDrillFailed(artists: Int)
 }
 
 /// Protocol-shaped sink for `walkLibrary`. A client's library cache conforms
@@ -644,6 +657,8 @@ public actor BrowseService {
         var albums = 0
         var tracks = 0
         var failures = 0
+        /// Artists that couldn't be opened or read, a subset of `failures`.
+        var artistFailures = 0
 
         init(session: String) { self.session = session }
 
@@ -670,7 +685,10 @@ public actor BrowseService {
     ///
     /// Roon answering one artist's or album's drill with an error, not with
     /// a list, or with a list under another title counts in `failures`, and
-    /// the walk moves on without saving anything under that item. A transport
+    /// the walk moves on without saving anything under that item. (Titles
+    /// are compared trimmed and ignoring case.) If every artist's drill
+    /// failed the walk throws `LibraryWalkError.everyDrillFailed` instead of
+    /// completing. A transport
     /// error (closed socket, timeout), a sink error or a cancellation ends
     /// the walk with that error, without `setWalkCompleted`: the walk is
     /// complete only when it reached the end.
@@ -720,11 +738,20 @@ public actor BrowseService {
                 try await walkDrill(key, expecting: artist.item.title, &st)
                 try await walkArtist(named: artist.item.title, into: sink, &st)
             } catch where Self.isSkippableWalkFailure(error) {
+                // The artist itself (its drill, re-read or page); album
+                // failures are counted inside walkArtist and don't reach here.
                 st.failures += 1
+                st.artistFailures += 1
             }
             progress(st.progress("artist \(index + 1) of \(artists.count)"))
         }
 
+        // Every artist failing is a Core refusing the walk, not a library
+        // with no albums: reporting that complete would let a client prune
+        // everything it has.
+        if !artists.isEmpty && st.artistFailures == artists.count {
+            throw LibraryWalkError.everyDrillFailed(artists: artists.count)
+        }
         try await sink.setWalkCompleted(at: Date())
         progress(st.progress("complete", complete: true))
     }
@@ -762,6 +789,12 @@ public actor BrowseService {
                 st.failures += 1
             }
         }
+    }
+
+    /// Titles equal after trimming whitespace, ignoring case.
+    private static func sameTitle(_ a: String, _ b: String) -> Bool {
+        a.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(b.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
     }
 
     /// Rows a walk saves: not headers, not "Play Artist"/"Play Album", and
@@ -805,7 +838,7 @@ public actor BrowseService {
     private func walkDrill(_ key: String, expecting title: String? = nil, _ st: inout WalkState) async throws {
         let r = try await walkBrowse(BrowseRequest(hierarchy: "browse", itemKey: key, multiSessionKey: st.session), &st)
         guard r.isError != true, r.action == "list" else { throw WalkDrillNotAList() }
-        if let title, let opened = r.list?.title, opened != title {
+        if let title, let opened = r.list?.title, !Self.sameTitle(opened, title) {
             // The stack did move: record where, so the next pop is right.
             st.level = r.list?.level ?? st.level + 1
             throw WalkDrillNotAList()
