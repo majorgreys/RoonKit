@@ -127,6 +127,92 @@ final class QueueTests: XCTestCase {
         }
     }
 
+    // MARK: queueState
+
+    private func queueStateReply(_ body: Data) async throws -> (ZoneQueueState, [String: Any]) {
+        let (mock, _, svc) = try await start()
+        let task = Task { try await svc.queueState(for: zone) }
+        let frame = await mock.firstSentFrame()
+        let parsed = try MOOMessage.parse(frame)
+        await deliver(mock, id: parsed.requestId!, path: "Subscribed", body)
+        let state = try await task.value
+        var paths: [String] = []
+        for _ in 0..<50 {
+            paths = try await mock.allSent().map { try MOOMessage.parse($0).path }
+            if paths.contains("com.roonlabs.transport:2/unsubscribe_queue") { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(paths.contains("com.roonlabs.transport:2/unsubscribe_queue"), "\(paths)")
+        XCTAssertEqual(paths.filter { $0.hasSuffix("/subscribe_queue") }.count, 1, "\(paths)")
+        let json = try JSONSerialization.jsonObject(with: parsed.body) as! [String: Any]
+        return (state, json)
+    }
+
+    func test_queueState_fromLiveSnapshot() async throws {
+        let (state, request) = try await queueStateReply(try fixture("subscribe_queue_live_subscribed"))
+        XCTAssertEqual(state, ZoneQueueState(currentQueueItemId: 229524, hasItemsAfterCurrent: true))
+        XCTAssertEqual(request["max_item_count"] as? Int, 2)
+        XCTAssertEqual(request["zone_or_output_id"] as? String, "z1")
+    }
+
+    func test_queueState_singleItem_nothingFollows() async throws {
+        let (state, _) = try await queueStateReply(Data(#"{"items":[{"queue_item_id":42}]}"#.utf8))
+        XCTAssertEqual(state, ZoneQueueState(currentQueueItemId: 42, hasItemsAfterCurrent: false))
+    }
+
+    func test_queueState_empty() async throws {
+        let (state, _) = try await queueStateReply(Data(#"{"items":[]}"#.utf8))
+        XCTAssertEqual(state, ZoneQueueState(currentQueueItemId: nil, hasItemsAfterCurrent: false))
+    }
+
+    private func waitForUnsubscribe(_ mock: MockMOOSocket) async throws {
+        var paths: [String] = []
+        for _ in 0..<50 {
+            paths = try await mock.allSent().map { try MOOMessage.parse($0).path }
+            if paths.contains("com.roonlabs.transport:2/unsubscribe_queue") { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(paths.contains("com.roonlabs.transport:2/unsubscribe_queue"), "\(paths)")
+    }
+
+    func test_queueState_timesOutWhenNoFrame() async throws {
+        let (mock, _, svc) = try await start()
+        do {
+            _ = try await svc.queueState(for: zone, timeout: 0.2)
+            XCTFail("expected timeout")
+        } catch let e as TransportService.QueueError {
+            XCTAssertEqual(e, .timeout)
+        }
+        try await waitForUnsubscribe(mock)
+    }
+
+    func test_queueState_cancelledBeforeFrame_throws() async throws {
+        let (mock, _, svc) = try await start()
+        let task = Task { try await svc.queueState(for: zone) }
+        _ = await mock.firstSentFrame()
+        task.cancel()
+        do {
+            let state = try await task.value
+            XCTFail("expected throw, got \(state)")
+        } catch is CancellationError {
+        }
+        try await waitForUnsubscribe(mock)
+    }
+
+    func test_queueState_streamEndsBeforeFrame_throws() async throws {
+        let (mock, _, svc) = try await start()
+        let task = Task { try await svc.queueState(for: zone) }
+        let id = try MOOMessage.parse(await mock.firstSentFrame()).requestId!
+        await deliver(mock, id: id, path: "Unsubscribed", Data(), verb: .complete)
+        do {
+            let state = try await task.value
+            XCTFail("expected throw, got \(state)")
+        } catch let e as TransportService.QueueError {
+            XCTAssertEqual(e, .noSnapshot)
+        }
+        try await waitForUnsubscribe(mock)
+    }
+
     // MARK: M1: subscription_key unique per subscription
 
     private func body(_ frame: Data) throws -> [String: Any] {

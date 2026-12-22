@@ -4,7 +4,7 @@ These files are protocol fixtures used by `RoonKitTests` to verify MOO and SOOD 
 
 ## Origin
 
-The `subscribe_queue_live_*.json` bodies were **captured** from a real Core. Everything else is **synthesized**, built from the MOO/SOOD format in:
+The `subscribe_queue_live_*.json` bodies and `album_track_actions_live.json` were **captured** from a real Core (the latter read-only on 2026-12-22; the Roon version is not exposed by the client). Everything else is **synthesized**, built from the MOO/SOOD format in:
 
 - `https://github.com/TheAppgineer/rust-roon-api`
 - `https://github.com/pavoni/pyroon`
@@ -23,4 +23,5 @@ We did not capture from the Roon desktop app because it speaks an internal Soolo
 | `zone_sample.json` | One zone as `subscribe_zones` reports it (synthesized) |
 | `subscribe_queue_subscribed.json`, `subscribe_queue_changed.json` | A `subscribe_queue` snapshot and an incremental change (synthesized) |
 | `subscribe_queue_live_subscribed.json`, `subscribe_queue_live_changed.json` | The same two bodies as a real Core sent them |
+| `album_track_actions_live.json` | An album page and each track's action list, captured read-only (no action pressed) by `test_captureAlbumTrackActions_live`; search lists trimmed, zone and session redacted |
 | `sood_response.bin` | A complete SOOD response datagram payload from a Core named "Core" on `tcp_port: 9332` |

@@ -28,7 +28,7 @@ RoonKit is an independent project, not affiliated with or endorsed by Roon Labs.
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/majorgreys/RoonKit.git", from: "0.1.0"),
+.package(url: "https://github.com/majorgreys/RoonKit.git", from: "0.2.0"),
 // target dependencies
 .product(name: "RoonKit", package: "RoonKit"),
 ```
@@ -77,6 +77,10 @@ Other calls on `RoonClient`:
   (one snapshot), `playFromQueue`.
 - **Browse and search:** `search`, `searchAndPlay`, `browseLibrary`,
   `playByItemKey`, `albumTracks`, `playAlbum`, `walkLibrary`.
+  `queueAlbumTracks` queues an album's tracks from a position, appending in
+  order or adding next in reverse. When adding next it checks the playing track
+  before each press and stops with `AlbumQueueError` if it changed; appending
+  never reads the queue.
 - **Images:** `image(_:scale:)` returns the image data.
 - **Zones:** `groupOutputs`, `ungroupOutputs`, `transferZone`.
 
@@ -113,8 +117,16 @@ swift test
 
 Fixtures under `Tests/RoonKitTests/Fixtures` are synthesized from the protocol
 format (`scripts/synthesize-fixtures.py`), except the `subscribe_queue_live_*`
-frames, which were captured from a real Core. Tests that need a real Core run
-only with `ROON_CORE_HOST` set.
+and `album_track_actions_live.json` fixtures, which were captured from a real
+Core. Tests that need a real Core run only with `ROON_CORE_HOST` set.
+
+The album capture (`AlbumActionsCaptureTests`) reads and navigates only; it
+never presses an action. It runs only with `ROON_CORE_HOST` (`<ip>:9330`) and
+`ROONKIT_CAPTURE_ALBUM` (the album title) set, and also needs
+`ROONKIT_CAPTURE_ZONE` (a zone's display name). Optional:
+`ROONKIT_CAPTURE_ARTIST` to pick among albums with the same title,
+`ROONKIT_CAPTURE_TOKEN` (a token file path, so it doesn't re-pair each run) and
+`ROONKIT_CAPTURE_OUT` (where to write the fixture).
 
 ## Sources
 

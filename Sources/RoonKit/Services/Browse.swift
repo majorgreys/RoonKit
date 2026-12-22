@@ -1046,13 +1046,23 @@ public actor BrowseService {
     /// title plus (when given) an artist contained in the subtitle.
     public func albumTracks(title: String, artist: String?, imageKey: ImageKey?) async throws -> AlbumTrackList? {
         let session = Self.newAlbumSession()
-        guard let album = try await findAlbumItem(title: title, artist: artist, imageKey: imageKey, session: session),
-              let all = try await openAlbumPage(album, imageKey: imageKey, session: session) else { return nil }
-        let rows = all.filter { $0.hint != .header && $0.title.lowercased() != "play album" }
+        guard let (album, rows) = try await albumTrackRows(
+            title: title, artist: artist, imageKey: imageKey, session: session) else { return nil }
         let tracks = rows.enumerated().map { idx, item in
             AlbumTrack(position: idx + 1, title: Self.stripTrackNumber(item.title))
         }
         return AlbumTrackList(title: album.title, tracks: tracks)
+    }
+
+    /// Search -> Albums -> album page, then the page's track rows in album
+    /// order (no headers, no "Play Album"). Row `n - 1` is `AlbumTrack`
+    /// position `n`. Nil when no album matches or a browse fails. Read-only.
+    private func albumTrackRows(
+        title: String, artist: String?, imageKey: ImageKey?, session: String
+    ) async throws -> (album: BrowseItem, rows: [BrowseItem])? {
+        guard let album = try await findAlbumItem(title: title, artist: artist, imageKey: imageKey, session: session),
+              let all = try await openAlbumPage(album, imageKey: imageKey, session: session) else { return nil }
+        return (album, all.filter { $0.hint != .header && $0.title.lowercased() != "play album" })
     }
 
     /// Re-runs the lookup (item keys are session-scoped and go stale) and
@@ -1089,6 +1099,154 @@ public actor BrowseService {
         // message; treating that as failure would report an error after
         // playback already changed.
         if final.isError == true { throw BrowseError.noPlayableMatch }
+    }
+
+    /// Queues the album's tracks `from` (1-based, as `albumTracks` numbers
+    /// them) through the album's last track on `zone`, one track at a time.
+    /// CHANGES THE QUEUE.
+    ///
+    /// Finds the album as `albumTracks` does, then for each track opens its
+    /// action list with the zone and presses the action titled exactly (case
+    /// insensitive) one of the mode's labels: "Queue" to append, "Add Next"
+    /// to add after the current track. Item keys are session-scoped, so every
+    /// track after the first re-runs the whole lookup and stops with
+    /// `AlbumQueueError.albumPageChanged` if the track list differs.
+    ///
+    /// `.auto` calls `queueState` once before sending anything: append in
+    /// order exactly when nothing follows the current item (an empty queue
+    /// included), else add next in reverse. `.appendInOrder` never calls
+    /// `queueState`. "Queue" on an idle or empty zone may start playback
+    /// (unverified).
+    ///
+    /// Add next in reverse presses the last track first, so the tracks end
+    /// up in album order after the current one (assuming Roon stacks each Add
+    /// Next directly after the current track; unverified). It records the
+    /// current queue item id before sending anything (the `.auto` read
+    /// doubles as this), then calls `queueState` again right before every
+    /// press and once after the last: if the id differs (nil, an empty queue, compares equal to
+    /// nil), it stops with `AlbumQueueError.currentTrackChanged`. Roon has no
+    /// conditional insert, so a track that ends between a check and its press
+    /// is caught only by the next check, after one track may already sit in
+    /// the wrong place. The check fails closed: if `queueState` throws,
+    /// nothing more is pressed.
+    ///
+    /// Errors after the first press carry the tracks already queued, in album
+    /// order; nothing is rolled back. A press answered with a non-error
+    /// message counts as queued; one answered with an error or a list is
+    /// `AlbumQueueError.actionRejected`. Any other failure (transport error, timeout,
+    /// a throwing `queueState`, cancellation) propagates unchanged until a
+    /// press has been sent, and becomes `AlbumQueueError.interrupted` after.
+    /// Only `action_list` track rows are opened with the zone.
+    public func queueAlbumTracks(
+        title: String, artist: String?, imageKey: ImageKey?,
+        from: Int, zone: ZoneID, mode: AlbumQueueMode = .auto,
+        queueState: @Sendable () async throws -> ZoneQueueState
+    ) async throws -> AlbumQueueResult {
+        // The queue is read before anything is sent; a failed read throws
+        // unwrapped, with nothing pressed.
+        let resolved: AlbumQueueMode
+        var startItemId: Int?
+        switch mode {
+        case .auto:
+            let state = try await queueState()
+            resolved = state.hasItemsAfterCurrent ? .nextInReverse : .appendInOrder
+            startItemId = state.currentQueueItemId
+        case .nextInReverse:
+            resolved = mode
+            startItemId = try await queueState().currentQueueItemId
+        case .appendInOrder:
+            resolved = mode
+        }
+        let labels = resolved == .nextInReverse ? AlbumQueueLabels.addNext : AlbumQueueLabels.append
+
+        let session = Self.newAlbumSession()
+        guard let initial = try await albumTrackRows(
+            title: title, artist: artist, imageKey: imageKey, session: session) else {
+            throw AlbumQueueError.albumNotFound
+        }
+        let titles = initial.rows.map { Self.stripTrackNumber($0.title) }
+        guard from >= 1, from <= titles.count else {
+            throw AlbumQueueError.startOutOfRange(from: from, trackCount: titles.count)
+        }
+        let tracks = titles.enumerated().map { AlbumTrack(position: $0.offset + 1, title: $0.element) }
+        var order = Array(tracks[(from - 1)...])
+        if resolved == .nextInReverse { order.reverse() }
+
+        var queued: [AlbumTrack] = []
+        func inAlbumOrder() -> [AlbumTrack] { queued.sorted { $0.position < $1.position } }
+        // Add Next places tracks after the current one, so a different
+        // current item means later presses would land elsewhere. Appending
+        // does not depend on it and never reads the queue.
+        func checkCurrentTrack() async throws {
+            guard resolved == .nextInReverse else { return }
+            guard try await queueState().currentQueueItemId == startItemId else {
+                throw AlbumQueueError.currentTrackChanged(queued: inAlbumOrder())
+            }
+        }
+
+        var rows = initial.rows
+        var pressSent = false
+        var inFlight: AlbumTrack?
+        do {
+            for (index, track) in order.enumerated() {
+                if index > 0 {
+                    guard let again = try await albumTrackRows(
+                        title: title, artist: artist, imageKey: imageKey, session: session),
+                          again.rows.map({ Self.stripTrackNumber($0.title) }) == titles else {
+                        throw AlbumQueueError.albumPageChanged(queued: inAlbumOrder())
+                    }
+                    rows = again.rows
+                }
+                // Opening a row with the zone runs it if it is an action, so
+                // only open `action_list` rows.
+                let row = rows[track.position - 1]
+                guard row.hint == .actionList, let rowKey = row.itemKey else {
+                    throw AlbumQueueError.actionNotFound(
+                        track: track, wanted: labels, available: [], queued: inAlbumOrder())
+                }
+                let opened = try await browse(BrowseRequest(
+                    hierarchy: "search", itemKey: rowKey,
+                    zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
+                guard !isFailedBrowse(opened), opened.action == "list" else {
+                    throw AlbumQueueError.actionNotFound(
+                        track: track, wanted: labels, available: [], queued: inAlbumOrder())
+                }
+                // A track's action list is a handful of rows (the capture has
+                // four), so one page of `load`'s default 100 holds all of it.
+                let actions = try await load(hierarchy: "search", multiSessionKey: session).items
+                    .filter { $0.hint == .action }
+                guard let actionKey = actions.first(where: {
+                    $0.itemKey != nil && labels.contains($0.title.lowercased())
+                })?.itemKey else {
+                    throw AlbumQueueError.actionNotFound(
+                        track: track, wanted: labels, available: actions.map(\.title), queued: inAlbumOrder())
+                }
+                // Fail closed: if the check throws, nothing more is pressed.
+                try await checkCurrentTrack()
+                inFlight = track
+                pressSent = true
+                let reply = try await browse(BrowseRequest(
+                    hierarchy: "search", itemKey: actionKey,
+                    zoneOrOutputIds: [zone.rawValue], multiSessionKey: session))
+                inFlight = nil
+                // A list reply means the press opened something instead of
+                // running an action: treat it like an error, not as queued.
+                if reply.isError == true || reply.action == "list" {
+                    throw AlbumQueueError.actionRejected(track: track, message: reply.message, queued: inAlbumOrder())
+                }
+                queued.append(track)
+            }
+            // A track that ended during the last press is caught only here.
+            try await checkCurrentTrack()
+        } catch let error as AlbumQueueError {
+            throw error
+        } catch {
+            // Nothing was sent that could have changed the queue: rethrow as is.
+            guard pressSent else { throw error }
+            throw AlbumQueueError.interrupted(
+                reason: String(describing: error), queued: inAlbumOrder(), uncertain: inFlight)
+        }
+        return AlbumQueueResult(album: initial.album.title, mode: resolved, queued: inAlbumOrder())
     }
 
     /// Extra levels `openAlbumPage` will descend through single-item wrapper

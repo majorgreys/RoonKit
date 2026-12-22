@@ -444,9 +444,15 @@ public actor TransportService {
         case timeout
         /// `subscribeQueue` gave up after undecodable frames kept arriving.
         case undecodableFrames
+        /// `queueState`'s subscription ended before Roon sent a snapshot.
+        case noSnapshot
     }
 
-    /// First snapshot of `subscribeQueue`, then unsubscribes.
+    /// First snapshot of `subscribeQueue`, then unsubscribes. Throws
+    /// `QueueError.timeout` when no snapshot arrives within `timeout` seconds,
+    /// but returns `[]` when the calling task is cancelled or the subscription
+    /// ends before a frame, so an empty result may not mean an empty queue.
+    /// Use `queueState(for:)` for a read that throws in those cases instead.
     public func getQueue(for zone: ZoneID, maxItemCount: Int = 100, timeout: TimeInterval = 10) async throws -> [QueueItem] {
         let stream = await subscribeQueue(for: zone, maxItemCount: maxItemCount)
         return try await withThrowingTaskGroup(of: [QueueItem].self) { group in
@@ -462,6 +468,39 @@ public actor TransportService {
             guard let first = try await group.next() else { return [] }
             return first
         }
+    }
+
+    /// The zone's current queue item and whether anything follows it, from
+    /// one `subscribe_queue` snapshot (at most two items), then unsubscribes.
+    /// Read-only: never changes the queue or playback. Throws
+    /// `QueueError.timeout` when no snapshot arrives within `timeout` seconds.
+    ///
+    /// Unlike `getQueue`, it never reads a missing snapshot as an empty queue:
+    /// it throws `CancellationError` when the calling task is cancelled and
+    /// `QueueError.noSnapshot` when the subscription ends before the first
+    /// frame. Every path unsubscribes.
+    public func queueState(for zone: ZoneID, timeout: TimeInterval = 10) async throws -> ZoneQueueState {
+        try Task.checkCancellation()
+        let stream = await subscribeQueue(for: zone, maxItemCount: 2)
+        let items = try await withThrowingTaskGroup(of: [QueueItem].self) { group in
+            group.addTask {
+                for try await items in stream { return items }
+                // Cancellation ends the iteration quietly; say so.
+                try Task.checkCancellation()
+                throw QueueError.noSnapshot
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                throw QueueError.timeout
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw QueueError.noSnapshot }
+            return first
+        }
+        try Task.checkCancellation()
+        return ZoneQueueState(
+            currentQueueItemId: items.first?.queueItemId,
+            hasItemsAfterCurrent: items.count > 1)
     }
 }
 

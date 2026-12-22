@@ -1,0 +1,604 @@
+{
+  "album" : {
+    "artist" : "Kali Malone",
+    "image_key" : "<image-1>",
+    "title" : "Sacrificial Code"
+  },
+  "album_page_browse" : {
+    "action" : "list",
+    "list" : {
+      "count" : 10,
+      "image_key" : "<image-1>",
+      "level" : 3,
+      "subtitle" : "Kali Malone",
+      "title" : "Sacrificial Code"
+    }
+  },
+  "album_page_load" : {
+    "items" : [
+      {
+        "hint" : "action_list",
+        "item_key" : "152:0",
+        "title" : "Play Album"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:1",
+        "subtitle" : "Kali Malone",
+        "title" : "1. Spectacle of Ritual"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:2",
+        "subtitle" : "Kali Malone",
+        "title" : "2. Sacrificial Code"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:3",
+        "subtitle" : "Kali Malone",
+        "title" : "3. Rose Wreath Crown (For CW)"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:4",
+        "subtitle" : "Kali Malone",
+        "title" : "4. Sacer Profanare"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:5",
+        "subtitle" : "Kali Malone",
+        "title" : "5. Litanic Cloth Wrung"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:6",
+        "subtitle" : "Kali Malone",
+        "title" : "6. Fifth Worship II"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:7",
+        "subtitle" : "Kali Malone",
+        "title" : "7. Hagakyrka Bells (live in Hagakyrka)"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:8",
+        "subtitle" : "Kali Malone",
+        "title" : "8. Sacrificial Code (live in Hagakyrka)"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "152:9",
+        "subtitle" : "Kali Malone",
+        "title" : "9. Sacrificial Code III (live in Malmö Konstmuseum)"
+      }
+    ],
+    "list" : {
+      "count" : 10,
+      "image_key" : "<image-1>",
+      "level" : 3,
+      "subtitle" : "Kali Malone",
+      "title" : "Sacrificial Code"
+    },
+    "offset" : 0
+  },
+  "album_page_reopened_load" : {
+    "items" : [
+      {
+        "hint" : "action_list",
+        "item_key" : "156:0",
+        "title" : "Play Album"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:1",
+        "subtitle" : "Kali Malone",
+        "title" : "1. Spectacle of Ritual"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:2",
+        "subtitle" : "Kali Malone",
+        "title" : "2. Sacrificial Code"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:3",
+        "subtitle" : "Kali Malone",
+        "title" : "3. Rose Wreath Crown (For CW)"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:4",
+        "subtitle" : "Kali Malone",
+        "title" : "4. Sacer Profanare"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:5",
+        "subtitle" : "Kali Malone",
+        "title" : "5. Litanic Cloth Wrung"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:6",
+        "subtitle" : "Kali Malone",
+        "title" : "6. Fifth Worship II"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:7",
+        "subtitle" : "Kali Malone",
+        "title" : "7. Hagakyrka Bells (live in Hagakyrka)"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:8",
+        "subtitle" : "Kali Malone",
+        "title" : "8. Sacrificial Code (live in Hagakyrka)"
+      },
+      {
+        "hint" : "action_list",
+        "item_key" : "156:9",
+        "subtitle" : "Kali Malone",
+        "title" : "9. Sacrificial Code III (live in Malmö Konstmuseum)"
+      }
+    ],
+    "list" : {
+      "count" : 10,
+      "image_key" : "<image-1>",
+      "level" : 3,
+      "subtitle" : "Kali Malone",
+      "title" : "Sacrificial Code"
+    },
+    "offset" : 0
+  },
+  "albums_category_load" : {
+    "items" : [
+      {
+        "hint" : "list",
+        "image_key" : "<image-1>",
+        "item_key" : "150:0",
+        "subtitle" : "Kali Malone",
+        "title" : "Sacrificial Code"
+      }
+    ],
+    "list" : {
+      "count" : 1,
+      "level" : 1,
+      "subtitle" : "1 Result",
+      "title" : "Albums"
+    },
+    "offset" : 0
+  },
+  "captured" : "2026-12-22",
+  "roon_version" : null,
+  "search_top_load" : {
+    "items" : [
+      {
+        "hint" : "list",
+        "item_key" : "149:1",
+        "subtitle" : "1 Result",
+        "title" : "Albums"
+      }
+    ],
+    "list" : {
+      "count" : 3,
+      "level" : 0,
+      "subtitle" : "Sacrificial Code",
+      "title" : "Search"
+    },
+    "offset" : 0
+  },
+  "track_action_lists" : [
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "1. Spectacle of Ritual"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "157:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "157:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "157:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "157:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "1. Spectacle of Ritual"
+        },
+        "offset" : 0
+      },
+      "position" : 1
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "2. Sacrificial Code"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "162:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "162:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "162:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "162:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "2. Sacrificial Code"
+        },
+        "offset" : 0
+      },
+      "position" : 2
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "3. Rose Wreath Crown (For CW)"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "167:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "167:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "167:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "167:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "3. Rose Wreath Crown (For CW)"
+        },
+        "offset" : 0
+      },
+      "position" : 3
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "4. Sacer Profanare"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "172:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "172:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "172:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "172:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "4. Sacer Profanare"
+        },
+        "offset" : 0
+      },
+      "position" : 4
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "5. Litanic Cloth Wrung"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "177:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "177:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "177:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "177:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "5. Litanic Cloth Wrung"
+        },
+        "offset" : 0
+      },
+      "position" : 5
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "6. Fifth Worship II"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "182:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "182:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "182:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "182:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "6. Fifth Worship II"
+        },
+        "offset" : 0
+      },
+      "position" : 6
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "7. Hagakyrka Bells (live in Hagakyrka)"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "187:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "187:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "187:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "187:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "7. Hagakyrka Bells (live in Hagakyrka)"
+        },
+        "offset" : 0
+      },
+      "position" : 7
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "8. Sacrificial Code (live in Hagakyrka)"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "192:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "192:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "192:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "192:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "8. Sacrificial Code (live in Hagakyrka)"
+        },
+        "offset" : 0
+      },
+      "position" : 8
+    },
+    {
+      "browse" : {
+        "action" : "list",
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "9. Sacrificial Code III (live in Malmö Konstmuseum)"
+        }
+      },
+      "load" : {
+        "items" : [
+          {
+            "hint" : "action",
+            "item_key" : "197:0",
+            "title" : "Play Now"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "197:1",
+            "title" : "Add Next"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "197:2",
+            "title" : "Queue"
+          },
+          {
+            "hint" : "action",
+            "item_key" : "197:3",
+            "title" : "Start Radio"
+          }
+        ],
+        "list" : {
+          "count" : 4,
+          "hint" : "action_list",
+          "level" : 4,
+          "subtitle" : "Kali Malone",
+          "title" : "9. Sacrificial Code III (live in Malmö Konstmuseum)"
+        },
+        "offset" : 0
+      },
+      "position" : 9
+    }
+  ],
+  "zone_state" : "playing"
+}
