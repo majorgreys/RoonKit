@@ -448,7 +448,11 @@ public actor TransportService {
         case noSnapshot
     }
 
-    /// First snapshot of `subscribeQueue`, then unsubscribes.
+    /// First snapshot of `subscribeQueue`, then unsubscribes. Throws
+    /// `QueueError.timeout` when no snapshot arrives within `timeout` seconds,
+    /// but returns `[]` when the calling task is cancelled or the subscription
+    /// ends before a frame, so an empty result may not mean an empty queue.
+    /// Use `queueState(for:)` for a read that throws in those cases instead.
     public func getQueue(for zone: ZoneID, maxItemCount: Int = 100, timeout: TimeInterval = 10) async throws -> [QueueItem] {
         let stream = await subscribeQueue(for: zone, maxItemCount: maxItemCount)
         return try await withThrowingTaskGroup(of: [QueueItem].self) { group in
