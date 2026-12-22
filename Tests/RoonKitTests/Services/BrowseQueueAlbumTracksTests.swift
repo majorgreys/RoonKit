@@ -487,6 +487,22 @@ final class BrowseQueueAlbumTracksTests: XCTestCase {
         XCTAssertEqual(try pressBodies(f, scripter).count, 1)
     }
 
+    func test_nextInReverse_checkCancelledAfterPress_isInterrupted() async throws {
+        let f = try AlbumActionsFixture.load()
+        let n = f.trackTitles.count
+        let states = QueueStateScript([qs(1, true)], failingOnCall: 3, error: CancellationError())
+        let steps = queueSteps(f, [n]) + f.lookupSteps(albumPage: f.albumPageReopenedLoad)
+            + f.trackActionSteps(position: n - 1)
+        let (outcome, scripter) = try await run(
+            f, from: 1, steps: steps, mode: .nextInReverse, queueState: { try await states.next() })
+        guard case .interrupted(_, let queued, let uncertain)? = queueError(outcome) else {
+            return XCTFail("expected interrupted, got \(outcome)")
+        }
+        XCTAssertEqual(queued, [track(f, n)])
+        XCTAssertNil(uncertain)
+        XCTAssertEqual(try pressBodies(f, scripter).count, 1)
+    }
+
     func test_nextInReverse_finalCheckFails_isInterrupted_withEverythingQueued() async throws {
         let f = try AlbumActionsFixture.load()
         let n = f.trackTitles.count

@@ -165,14 +165,52 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(state, ZoneQueueState(currentQueueItemId: nil, hasItemsAfterCurrent: false))
     }
 
+    private func waitForUnsubscribe(_ mock: MockMOOSocket) async throws {
+        var paths: [String] = []
+        for _ in 0..<50 {
+            paths = try await mock.allSent().map { try MOOMessage.parse($0).path }
+            if paths.contains("com.roonlabs.transport:2/unsubscribe_queue") { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(paths.contains("com.roonlabs.transport:2/unsubscribe_queue"), "\(paths)")
+    }
+
     func test_queueState_timesOutWhenNoFrame() async throws {
-        let (_, _, svc) = try await start()
+        let (mock, _, svc) = try await start()
         do {
             _ = try await svc.queueState(for: zone, timeout: 0.2)
             XCTFail("expected timeout")
         } catch let e as TransportService.QueueError {
             XCTAssertEqual(e, .timeout)
         }
+        try await waitForUnsubscribe(mock)
+    }
+
+    func test_queueState_cancelledBeforeFrame_throws() async throws {
+        let (mock, _, svc) = try await start()
+        let task = Task { try await svc.queueState(for: zone) }
+        _ = await mock.firstSentFrame()
+        task.cancel()
+        do {
+            let state = try await task.value
+            XCTFail("expected throw, got \(state)")
+        } catch is CancellationError {
+        }
+        try await waitForUnsubscribe(mock)
+    }
+
+    func test_queueState_streamEndsBeforeFrame_throws() async throws {
+        let (mock, _, svc) = try await start()
+        let task = Task { try await svc.queueState(for: zone) }
+        let id = try MOOMessage.parse(await mock.firstSentFrame()).requestId!
+        await deliver(mock, id: id, path: "Unsubscribed", Data(), verb: .complete)
+        do {
+            let state = try await task.value
+            XCTFail("expected throw, got \(state)")
+        } catch let e as TransportService.QueueError {
+            XCTAssertEqual(e, .noSnapshot)
+        }
+        try await waitForUnsubscribe(mock)
     }
 
     // MARK: M1: subscription_key unique per subscription

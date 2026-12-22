@@ -444,6 +444,8 @@ public actor TransportService {
         case timeout
         /// `subscribeQueue` gave up after undecodable frames kept arriving.
         case undecodableFrames
+        /// `queueState`'s subscription ended before Roon sent a snapshot.
+        case noSnapshot
     }
 
     /// First snapshot of `subscribeQueue`, then unsubscribes.
@@ -468,8 +470,30 @@ public actor TransportService {
     /// one `subscribe_queue` snapshot (at most two items), then unsubscribes.
     /// Read-only: never changes the queue or playback. Throws
     /// `QueueError.timeout` when no snapshot arrives within `timeout` seconds.
+    ///
+    /// Unlike `getQueue`, it never reads a missing snapshot as an empty queue:
+    /// it throws `CancellationError` when the calling task is cancelled and
+    /// `QueueError.noSnapshot` when the subscription ends before the first
+    /// frame. Every path unsubscribes.
     public func queueState(for zone: ZoneID, timeout: TimeInterval = 10) async throws -> ZoneQueueState {
-        let items = try await getQueue(for: zone, maxItemCount: 2, timeout: timeout)
+        try Task.checkCancellation()
+        let stream = await subscribeQueue(for: zone, maxItemCount: 2)
+        let items = try await withThrowingTaskGroup(of: [QueueItem].self) { group in
+            group.addTask {
+                for try await items in stream { return items }
+                // Cancellation ends the iteration quietly; say so.
+                try Task.checkCancellation()
+                throw QueueError.noSnapshot
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                throw QueueError.timeout
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw QueueError.noSnapshot }
+            return first
+        }
+        try Task.checkCancellation()
         return ZoneQueueState(
             currentQueueItemId: items.first?.queueItemId,
             hasItemsAfterCurrent: items.count > 1)
