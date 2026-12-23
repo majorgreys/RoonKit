@@ -1,0 +1,306 @@
+import XCTest
+@testable import RoonKit
+
+/// A `LibraryLookup` that records what it was asked and answers from
+/// closures, so a test can return a spelling other than the query's.
+final class RecordingLibraryLookup: LibraryLookup, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    private let artist: @Sendable (String) -> String?
+    private let album: @Sendable (String) -> (title: String, artistName: String?)?
+
+    init(artist: @escaping @Sendable (String) -> String? = { _ in nil },
+         album: @escaping @Sendable (String) -> (title: String, artistName: String?)? = { _ in nil }) {
+        self.artist = artist
+        self.album = album
+    }
+
+    var calls: [String] { lock.withLock { _calls } }
+
+    func lookupArtistExact(name: String) async throws -> String? {
+        lock.withLock { _calls.append("artist:\(name)") }
+        return artist(name)
+    }
+
+    func lookupAlbumExact(title: String) async throws -> (title: String, artistName: String?)? {
+        lock.withLock { _calls.append("album:\(title)") }
+        return album(title)
+    }
+}
+
+final class BrowsePlayMatchTests: XCTestCase {
+    typealias Node = FakeBrowseServer.Node
+
+    private let session = "test-session"
+    private let zone = ZoneID(rawValue: "z1")
+
+    // MARK: - Search trees
+
+    private func actions() -> [Node] {
+        [.init("Play Now", hint: "action"), .init("Add Next", hint: "action"),
+         .init("Queue", hint: "action"), .init("Start Radio", hint: "action")]
+    }
+
+    private func artistRow(_ name: String, subtitle: String = "Artist") -> Node {
+        .init(name, subtitle: subtitle, hint: "list", children: [
+            .init("Play Artist", hint: "action_list", children: actions()),
+            .init("Albums", hint: "list", children: []),
+        ])
+    }
+
+    private func albumRow(_ title: String, subtitle: String) -> Node {
+        .init(title, subtitle: subtitle, hint: "list", children: [
+            .init("Play Album", hint: "action_list", children: actions()),
+        ])
+    }
+
+    private func trackRow(_ title: String, subtitle: String) -> Node {
+        .init(title, subtitle: subtitle, hint: "action_list", children: actions())
+    }
+
+    private func results(_ title: String, artists: [Node] = [], albums: [Node] = [], tracks: [Node] = []) -> Node {
+        var rows: [Node] = []
+        if !artists.isEmpty { rows.append(.init("Artists", subtitle: "\(artists.count) Results", hint: "list", children: artists)) }
+        if !albums.isEmpty { rows.append(.init("Albums", subtitle: "\(albums.count) Results", hint: "list", children: albums)) }
+        if !tracks.isEmpty { rows.append(.init("Tracks", subtitle: "\(tracks.count) Results", hint: "list", children: tracks)) }
+        return .init(title, children: rows)
+    }
+
+    /// The White Rabbit shape: an artist and an album named "White Rabbit"
+    /// by the artist "White Rabbit", and Jefferson Airplane's track.
+    private func whiteRabbit(_ input: String) -> Node {
+        results(input,
+                artists: [artistRow("White Rabbit")],
+                albums: [albumRow("White Rabbit", subtitle: "[[1|White Rabbit]]")],
+                tracks: [trackRow("White Rabbit", subtitle: "Grace Slick, Jefferson Airplane")])
+    }
+
+    private func harness(_ search: [String: Node], library: (any LibraryLookup)? = nil) async throws -> (BrowseService, FakeBrowseServer) {
+        let mock = MockMOOSocket()
+        let transport = MOOTransport(socket: mock, requestTimeout: 5)
+        try await transport.connect()
+        let svc = BrowseService(transport: transport, library: library)
+        let server = FakeBrowseServer(socket: mock, browse: .library(artists: []), searchRoots: search)
+        await server.start()
+        return (svc, server)
+    }
+
+    private func pressedAny(_ server: FakeBrowseServer) async -> Bool {
+        await server.requestLog.contains { $0.contains("zone_or_output_ids") }
+    }
+
+    // MARK: - Picking
+
+    func test_matchTrack_picksTheArtistsTrackNotAnArtistNamedLikeTheTitle() async throws {
+        let (svc, server) = try await harness([
+            "White Rabbit": whiteRabbit("White Rabbit"),
+            "White Rabbit Jefferson Airplane": whiteRabbit("White Rabbit Jefferson Airplane"),
+        ])
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "White Rabbit", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+
+        XCTAssertEqual(result.matchedItem?.title, "White Rabbit")
+        XCTAssertEqual(result.matchedItem?.subtitle, "Grace Slick, Jefferson Airplane")
+        XCTAssertEqual(result.action, .playNow)
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Tracks", "White Rabbit", "Play Now"], "only the Tracks category is opened")
+        let invalid = await server.invalidItemKeys
+        XCTAssertEqual(invalid, [])
+    }
+
+    func test_matchAlbum_ignoresSubtitleContainingTheQuery() async throws {
+        let tree = results("Music Box Mariah Carey", albums: [
+            albumRow("Music Box Classics: Final Fantasy VII", subtitle: "[[2|Video Game Music Box]]"),
+            albumRow("Music Box", subtitle: "[[3|Mariah Carey]]"),
+        ])
+        let (svc, server) = try await harness(["Music Box": tree, "Music Box Mariah Carey": tree])
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "Music Box", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .album, artist: "Mariah Carey"))
+
+        XCTAssertEqual(result.matchedItem?.title, "Music Box")
+        XCTAssertEqual(result.matchedItem?.subtitle, "[[3|Mariah Carey]]")
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Albums", "Music Box", "Play Album", "Play Now"])
+    }
+
+    func test_matchAlbum_allowsParentheticalSuffix() async throws {
+        let tree = results("Fearless Taylor Swift", albums: [
+            albumRow("Fearless Hearts", subtitle: "[[4|Taylor Swift]]"),
+            albumRow("Fearless", subtitle: "[[5|Someone Else]]"),
+            albumRow("Fearless (Taylor's Version)", subtitle: "[[6|Taylor Swift]]"),
+        ])
+        let (svc, server) = try await harness(["Fearless": tree, "Fearless Taylor Swift": tree])
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "Fearless", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .album, artist: "Taylor Swift"))
+
+        XCTAssertEqual(result.matchedItem?.title, "Fearless (Taylor's Version)",
+                       "not a title that merely starts with the query, nor the exact title by someone else")
+    }
+
+    func test_matchNoCandidate_throwsAndPlaysNothing() async throws {
+        let tree = results("Born in the U.S.A. Bruce Springsteen",
+                           artists: [artistRow("Born In The U.S.A. / American Festivals")],
+                           albums: [albumRow("Born in the U.S.A.", subtitle: "[[7|Born In The U.S.A. / American Festivals]]")])
+        let (svc, server) = try await harness(["Born in the U.S.A.": tree, "Born in the U.S.A. Bruce Springsteen": tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let r = try await svc.searchAndPlay(
+                query: "Born in the U.S.A.", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .album, artist: "Bruce Springsteen"))
+            XCTFail("expected noMatchingItem, played \(String(describing: r.matchedItem))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .album, artist: "Bruce Springsteen"))
+        }
+        let pressed = await pressedAny(server)
+        XCTAssertFalse(pressed, "no action was pressed")
+    }
+
+    func test_subtitleNamesArtist_creditsAndWholeWords() {
+        let yes: [(String, String)] = [
+            ("Grace Slick, Jefferson Airplane", "jefferson airplane"),
+            ("[[91002|Jefferson Airplane]]", "Jefferson Airplane"),
+            ("[[1|Mariah Carey]] / [[2|Boyz II Men]]", "Boyz II Men"),
+            ("Jay-Z feat. Alicia Keys", "Alicia Keys"),
+            ("Simon & Garfunkel", "Simon & Garfunkel"),
+            ("Simon & Garfunkel", "Garfunkel"),
+        ]
+        for (subtitle, artist) in yes {
+            XCTAssertTrue(BrowseService.subtitleNamesArtist(subtitle, artist), "\(subtitle) names \(artist)")
+        }
+        let no: [(String?, String)] = [
+            ("[[1|White Rabbit]]", "Jefferson Airplane"),
+            ("[[2|Video Game Music Box]]", "Mariah Carey"),
+            ("Taylor Swiftly", "Taylor Swift"),
+            (nil, "Anyone"),
+            ("Someone", " "),
+        ]
+        for (subtitle, artist) in no {
+            XCTAssertFalse(BrowseService.subtitleNamesArtist(subtitle, artist), "\(subtitle ?? "nil") does not name \(artist)")
+        }
+    }
+
+    // MARK: - Library-first
+
+    func test_matchTrack_skipsLibraryFirst() async throws {
+        // The library has an artist named like the track: without the match,
+        // library-first would play that artist.
+        let lookup = RecordingLibraryLookup(artist: { $0.lowercased() == "white rabbit" ? "White Rabbit" : nil })
+        let (svc, server) = try await harness([
+            "White Rabbit": whiteRabbit("White Rabbit"),
+            "White Rabbit Jefferson Airplane": whiteRabbit("White Rabbit Jefferson Airplane"),
+        ], library: lookup)
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "White Rabbit", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+
+        XCTAssertEqual(result.matchedItem?.subtitle, "Grace Slick, Jefferson Airplane")
+        XCTAssertEqual(lookup.calls, [], "a track match never consults the library")
+    }
+
+    func test_matchArtist_usesLibraryFirst() async throws {
+        // The library spells the artist "Björk"; the query and Roon's search
+        // input are "Bjork". Only the library's spelling finds the row.
+        let lookup = RecordingLibraryLookup(artist: { $0.lowercased() == "bjork" ? "Björk" : nil })
+        let tree = results("Bjork", artists: [artistRow("Bjork Tribute Band"), artistRow("Björk")])
+        let (svc, server) = try await harness(["Bjork": tree], library: lookup)
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "Bjork", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .artist))
+
+        XCTAssertEqual(result.matchedItem?.title, "Björk")
+        XCTAssertEqual(lookup.calls, ["artist:Bjork"], "an artist match looks up only the artist")
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Artists", "Björk", "Play Artist", "Play Now"])
+    }
+
+    // MARK: - Requests
+
+    func test_matchSearchInputIncludesArtist() async throws {
+        let (svc, server) = try await harness([
+            "White Rabbit": whiteRabbit("White Rabbit"),
+            "White Rabbit Jefferson Airplane": whiteRabbit("White Rabbit Jefferson Airplane"),
+        ])
+        defer { Task { await server.stop() } }
+
+        _ = try await svc.searchAndPlay(
+            query: "White Rabbit", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+        let trackLog = await server.requestLog
+        XCTAssertTrue(trackLog.first?.contains(#""input":"White Rabbit Jefferson Airplane""#) == true,
+                      "track/album: query then artist, got \(trackLog.first ?? "nil")")
+        XCTAssertFalse(trackLog.contains { $0.contains(#""input":"White Rabbit""#) }, "one search only")
+
+        let (svc2, server2) = try await harness(["White Rabbit": whiteRabbit("White Rabbit")])
+        defer { Task { await server2.stop() } }
+        _ = try await svc2.searchAndPlay(
+            query: "White Rabbit", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .artist, artist: "Jefferson Airplane"))
+        let artistLog = await server2.requestLog
+        XCTAssertTrue(artistLog.first?.contains(#""input":"White Rabbit""#) == true,
+                      "artist: the query alone, got \(artistLog.first ?? "nil")")
+    }
+
+    /// The request log of a 0.3.0 `searchAndPlay` (no match) on a Big Thief
+    /// search, with and without a library hit, recorded before `match`
+    /// existed. A nil match must send exactly these requests.
+    func test_noMatch_requestSequenceUnchanged() async throws {
+        let tree: [String: Node] = ["Big Thief": .init("Big Thief", children: [
+            trackRow("Big Thief", subtitle: "Track by Someone Else"),
+            .init("Artists", subtitle: "2 Results", hint: "list", children: [
+                .init("Big Thief Tribute Band", subtitle: "Big Thief covers", hint: "list", children: [
+                    .init("Play Artist", hint: "action_list", children: actions()),
+                ]),
+                artistRow("Big Thief"),
+            ]),
+            .init("Albums", subtitle: "1 Results", hint: "list", children: [
+                albumRow("Two Hands", subtitle: "Big Thief"),
+            ]),
+        ])]
+
+        let (plain, plainServer) = try await harness(tree)
+        defer { Task { await plainServer.stop() } }
+        _ = try await plain.searchAndPlay(query: "Big Thief", zone: zone, multiSessionKey: session, match: nil)
+        let plainLog = await plainServer.requestLog
+        XCTAssertEqual(plainLog, Self.goldenPlain)
+
+        let (lib, libServer) = try await harness(tree, library: StubLibraryLookup(artists: ["Big Thief"]))
+        defer { Task { await libServer.stop() } }
+        _ = try await lib.searchAndPlay(query: "Big Thief", zone: zone, multiSessionKey: session, match: nil)
+        let libLog = await libServer.requestLog
+        XCTAssertEqual(libLog, Self.goldenLibrary)
+    }
+
+    private static let goldenPlain: [String] = [
+        #"browse {"hierarchy":"search","input":"Big Thief","multi_session_key":"test-session","pop_all":true}"#,
+        #"load {"count":100,"hierarchy":"search","multi_session_key":"test-session","offset":0}"#,
+        #"browse {"hierarchy":"search","item_key":"2:0","multi_session_key":"test-session"}"#,
+        #"load {"count":100,"hierarchy":"search","multi_session_key":"test-session","offset":0}"#,
+        #"browse {"hierarchy":"search","item_key":"3:0","multi_session_key":"test-session","zone_or_output_id":"z1","zone_or_output_ids":["z1"]}"#,
+    ]
+
+    private static let goldenLibrary: [String] = [
+        #"browse {"hierarchy":"search","input":"Big Thief","multi_session_key":"test-session","pop_all":true}"#,
+        #"load {"count":100,"hierarchy":"search","multi_session_key":"test-session","offset":0}"#,
+        #"browse {"hierarchy":"search","item_key":"2:1","multi_session_key":"test-session"}"#,
+        #"load {"count":100,"hierarchy":"search","multi_session_key":"test-session","offset":0}"#,
+        #"browse {"hierarchy":"search","item_key":"3:1","multi_session_key":"test-session"}"#,
+        #"load {"count":100,"hierarchy":"search","multi_session_key":"test-session","offset":0}"#,
+        #"browse {"hierarchy":"search","item_key":"4:0","multi_session_key":"test-session","zone_or_output_id":"z1","zone_or_output_ids":["z1"]}"#,
+        #"load {"count":100,"hierarchy":"search","multi_session_key":"test-session","offset":0}"#,
+        #"browse {"hierarchy":"search","item_key":"5:0","multi_session_key":"test-session","zone_or_output_id":"z1","zone_or_output_ids":["z1"]}"#,
+    ]
+}

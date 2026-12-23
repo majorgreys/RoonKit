@@ -293,10 +293,11 @@ public actor RoonClient {
     public func searchAndPlay(
         query: String,
         zone: ZoneID,
-        action: BrowseAction = .playNow
+        action: BrowseAction = .playNow,
+        match: PlayMatch? = nil
     ) async throws -> PlayResult {
         guard let svc = browseSvc else { throw URLError(.notConnectedToInternet) }
-        return try await svc.searchAndPlay(query: query, zone: zone, action: action)
+        return try await svc.searchAndPlay(query: query, zone: zone, action: action, match: match)
     }
 
     public func search(query: String, limitPerCategory: Int = 10) async throws -> SearchResults {

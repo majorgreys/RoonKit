@@ -203,9 +203,33 @@ public struct SearchResults: Sendable, Equatable {
     }
 }
 
+/// What a `searchAndPlay` request must resolve to. With one, `searchAndPlay`
+/// opens only the search category for `kind` and plays a row whose title is
+/// the query (or the query plus a " (…)" / " - …" suffix) and, when `artist`
+/// is given, whose subtitle names that artist. Nothing else is ever played.
+public struct PlayMatch: Sendable, Equatable {
+    public enum Kind: String, Sendable {
+        case track, album, artist
+    }
+
+    public var kind: Kind
+    /// The artist the track or album must be by. Ignored for `.artist`,
+    /// where the query itself names the artist.
+    public var artist: String?
+
+    public init(kind: Kind, artist: String? = nil) {
+        self.kind = kind
+        self.artist = artist
+    }
+}
+
 public enum BrowseError: Error, Equatable {
     case noResults
     case noPlayableMatch
+    /// A `searchAndPlay` with a `PlayMatch` found no row of that kind (by
+    /// that artist, when one was given) with something playable, so it
+    /// played nothing.
+    case noMatchingItem(kind: PlayMatch.Kind, artist: String?)
     case actionNotAvailable(requested: BrowseAction, available: [BrowseAction])
     case protocolViolation(String)
 }
@@ -361,9 +385,14 @@ public actor BrowseService {
         query: String,
         zone: ZoneID,
         action: BrowseAction = .playNow,
-        multiSessionKey: String? = nil
+        multiSessionKey: String? = nil,
+        match: PlayMatch? = nil
     ) async throws -> PlayResult {
         let session = multiSessionKey ?? "roonkit-browse-\(UUID().uuidString)"
+
+        if let match {
+            return try await searchAndPlay(query: query, match: match, zone: zone, action: action, session: session)
+        }
 
         // Library hits, looked up before any request. A lookup error just
         // means no hit: the usual strategies still run.
@@ -479,6 +508,108 @@ public actor BrowseService {
         }
 
         throw BrowseError.noPlayableMatch
+    }
+
+    /// `searchAndPlay` with a `PlayMatch`: one search, one category, and a
+    /// row that is the query by the artist, or nothing played at all. It
+    /// never falls back to the unconstrained strategies.
+    private func searchAndPlay(
+        query: String,
+        match: PlayMatch,
+        zone: ZoneID,
+        action: BrowseAction,
+        session: String
+    ) async throws -> PlayResult {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = match.kind == .artist ? nil : match.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notFound = BrowseError.noMatchingItem(kind: match.kind, artist: match.artist)
+
+        // Library-first, for artists and albums only: the library's spelling
+        // of the title is tried before the query's. A lookup error is no hit.
+        var titles = [q]
+        if let library {
+            switch match.kind {
+            case .artist:
+                if let name = try? await library.lookupArtistExact(name: q) {
+                    titles.insert(name, at: 0)
+                }
+            case .album:
+                if let album = try? await library.lookupAlbumExact(title: q),
+                   album.artistName == nil || artist == nil
+                    || Self.normalized(album.artistName!) == Self.normalized(artist!) {
+                    titles.insert(album.title, at: 0)
+                }
+            case .track:
+                break
+            }
+        }
+
+        // Roon ranks the artist's rows first when the input names them.
+        let input = artist.map { "\(q) \($0)" } ?? q
+        let top = try await anchorSearch(query: input, session: session)
+        let category: String
+        switch match.kind {
+        case .track: category = "Tracks"
+        case .album: category = "Albums"
+        case .artist: category = "Artists"
+        }
+        guard let rows = try await openSearchCategory(category, in: top, session: session) else {
+            throw notFound
+        }
+        let candidates = rows.filter { artist == nil || Self.subtitleNamesArtist($0.subtitle, artist!) }
+        var pick: BrowseItem?
+        for title in titles {
+            pick = candidates.first { Self.normalized($0.title) == Self.normalized(title) }
+                ?? candidates.first { Self.titleIsQueryWithSuffix($0.title, title) }
+            if pick != nil { break }
+        }
+        guard let pick else { throw notFound }
+
+        let alternatesPool = top.items.filter { $0.hint != .header }
+        guard let result = try await drillForAction(
+            from: pick,
+            session: session,
+            action: action,
+            zone: zone,
+            depth: 1,
+            originalQuery: q,
+            alternatesPool: alternatesPool,
+            topMatched: pick
+        ) else { throw notFound }
+        return result
+    }
+
+    private static func normalized(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// "White Rabbit - Remastered" or "Fearless (Taylor's Version)" for the
+    /// query "White Rabbit" or "Fearless"; never "Fearless Hearts".
+    static func titleIsQueryWithSuffix(_ title: String, _ query: String) -> Bool {
+        let t = normalized(title), q = normalized(query)
+        return t.hasPrefix(q + " (") || t.hasPrefix(q + " - ")
+    }
+
+    /// True when a row's subtitle names `artist`: one of its credits (split
+    /// on ", ", " / ", " & ", " and ", " feat. ") equals it, or the whole
+    /// subtitle contains it as a whole word. Roon's `[[id|Name]]` link markup
+    /// is stripped first. Containing the query is never enough.
+    static func subtitleNamesArtist(_ subtitle: String?, _ artist: String) -> Bool {
+        guard let subtitle else { return false }
+        let a = normalized(artist)
+        guard !a.isEmpty else { return false }
+        let stripped = subtitle
+            .replacingOccurrences(of: #"\[\[[^|\]]*\|"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "]]", with: "")
+            .lowercased()
+        let parts = stripped
+            .replacingOccurrences(of: #", | / | & | and | feat\. "#, with: "\u{1F}", options: .regularExpression)
+            .split(separator: "\u{1F}")
+            .map { normalized(String($0)) }
+        if parts.contains(a) { return true }
+        let escaped = NSRegularExpression.escapedPattern(for: a)
+        return stripped.range(of: #"(?<![\p{L}\p{N}])"# + escaped + #"(?![\p{L}\p{N}])"#,
+                              options: .regularExpression) != nil
     }
 
     /// Resets `session` to a new search for `query` and loads its top level.
