@@ -228,7 +228,9 @@ public enum BrowseError: Error, Equatable {
     case noPlayableMatch
     /// A `searchAndPlay` with a `PlayMatch` found no row of that kind (by
     /// that artist, when one was given) with something playable, so it
-    /// played nothing.
+    /// played nothing. A match throws this, not `noResults`, also when the
+    /// search found nothing at all or had no category for the kind.
+    /// `artist` is the match's `artist` as given, even for `.artist`.
     case noMatchingItem(kind: PlayMatch.Kind, artist: String?)
     case actionNotAvailable(requested: BrowseAction, available: [BrowseAction])
     case protocolViolation(String)
@@ -590,26 +592,34 @@ public actor BrowseService {
         return t.hasPrefix(q + " (") || t.hasPrefix(q + " - ")
     }
 
-    /// True when a row's subtitle names `artist`: one of its credits (split
-    /// on ", ", " / ", " & ", " and ", " feat. ") equals it, or the whole
-    /// subtitle contains it as a whole word. Roon's `[[id|Name]]` link markup
-    /// is stripped first. Containing the query is never enough.
+    /// True when a row's subtitle credits `artist`. Roon's `[[id|Name]]` link
+    /// markup is stripped, then the subtitle is split into credits on ", ",
+    /// " / ", " & ", " and ", " feat. ", " ft. ", " with " and " x ". A
+    /// credit must equal the artist (trimmed, ignoring case): "Bruce
+    /// Springsteen & The E Street Band" credits Bruce Springsteen, and
+    /// "Jefferson Airplane Tribute Band" does not credit Jefferson Airplane.
+    /// An artist whose own name has a separator ("Simon & Garfunkel") matches
+    /// the same run of credits. Containing the query is never enough.
     static func subtitleNamesArtist(_ subtitle: String?, _ artist: String) -> Bool {
         guard let subtitle else { return false }
-        let a = normalized(artist)
-        guard !a.isEmpty else { return false }
         let stripped = subtitle
             .replacingOccurrences(of: #"\[\[[^|\]]*\|"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "]]", with: "")
-            .lowercased()
-        let parts = stripped
-            .replacingOccurrences(of: #", | / | & | and | feat\. "#, with: "\u{1F}", options: .regularExpression)
+        let credits = splitCredits(stripped)
+        let wanted = splitCredits(artist)
+        guard !wanted.isEmpty, credits.count >= wanted.count else { return false }
+        return (0...(credits.count - wanted.count)).contains { i in
+            Array(credits[i..<(i + wanted.count)]) == wanted
+        }
+    }
+
+    private static func splitCredits(_ s: String) -> [String] {
+        s.lowercased()
+            .replacingOccurrences(of: #",(?= )| (?:/|&|and|feat\.|ft\.|with|x)(?= )"#,
+                                  with: "\u{1F}", options: .regularExpression)
             .split(separator: "\u{1F}")
             .map { normalized(String($0)) }
-        if parts.contains(a) { return true }
-        let escaped = NSRegularExpression.escapedPattern(for: a)
-        return stripped.range(of: #"(?<![\p{L}\p{N}])"# + escaped + #"(?![\p{L}\p{N}])"#,
-                              options: .regularExpression) != nil
+            .filter { !$0.isEmpty }
     }
 
     /// Resets `session` to a new search for `query` and loads its top level.

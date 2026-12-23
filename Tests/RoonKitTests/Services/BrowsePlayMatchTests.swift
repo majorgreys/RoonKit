@@ -165,7 +165,7 @@ final class BrowsePlayMatchTests: XCTestCase {
         XCTAssertFalse(pressed, "no action was pressed")
     }
 
-    func test_subtitleNamesArtist_creditsAndWholeWords() {
+    func test_subtitleNamesArtist_credits() {
         let yes: [(String, String)] = [
             ("Grace Slick, Jefferson Airplane", "jefferson airplane"),
             ("[[91002|Jefferson Airplane]]", "Jefferson Airplane"),
@@ -173,6 +173,10 @@ final class BrowsePlayMatchTests: XCTestCase {
             ("Jay-Z feat. Alicia Keys", "Alicia Keys"),
             ("Simon & Garfunkel", "Simon & Garfunkel"),
             ("Simon & Garfunkel", "Garfunkel"),
+            ("Bruce Springsteen & The E Street Band", "Bruce Springsteen"),
+            ("Lil Nas X ft. Billy Ray Cyrus", "Billy Ray Cyrus"),
+            ("Santana with Rob Thomas", "Rob Thomas"),
+            ("Skrillex x Diplo", "diplo"),
         ]
         for (subtitle, artist) in yes {
             XCTAssertTrue(BrowseService.subtitleNamesArtist(subtitle, artist), "\(subtitle) names \(artist)")
@@ -183,10 +187,46 @@ final class BrowsePlayMatchTests: XCTestCase {
             ("Taylor Swiftly", "Taylor Swift"),
             (nil, "Anyone"),
             ("Someone", " "),
+            ("Jefferson Airplane Tribute Band", "Jefferson Airplane"),
+            ("[[9|The Jefferson Airplane Experience]]", "Jefferson Airplane"),
         ]
         for (subtitle, artist) in no {
             XCTAssertFalse(BrowseService.subtitleNamesArtist(subtitle, artist), "\(subtitle ?? "nil") does not name \(artist)")
         }
+    }
+
+    func test_matchRejectsTributeArtistContainingTheName() async throws {
+        let tree = results("White Rabbit Jefferson Airplane", tracks: [
+            trackRow("White Rabbit", subtitle: "Jefferson Airplane Tribute Band"),
+            trackRow("White Rabbit", subtitle: "[[9|The Jefferson Airplane Experience]]"),
+        ])
+        let (svc, server) = try await harness(["White Rabbit Jefferson Airplane": tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let r = try await svc.searchAndPlay(
+                query: "White Rabbit", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+            XCTFail("a tribute act is not the artist, played \(String(describing: r.matchedItem))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .track, artist: "Jefferson Airplane"))
+        }
+        let pressed = await pressedAny(server)
+        XCTAssertFalse(pressed)
+    }
+
+    func test_matchAcceptsTheArtistsBand() async throws {
+        let tree = results("Born to Run Bruce Springsteen", albums: [
+            albumRow("Born to Run", subtitle: "[[10|Bruce Springsteen & The E Street Band]]"),
+        ])
+        let (svc, server) = try await harness(["Born to Run Bruce Springsteen": tree])
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "Born to Run", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .album, artist: "Bruce Springsteen"))
+
+        XCTAssertEqual(result.matchedItem?.subtitle, "[[10|Bruce Springsteen & The E Street Band]]")
     }
 
     // MARK: - Library-first

@@ -14,7 +14,9 @@ minor versions.
   `RoonClient.searchAndPlay`. With a match, `searchAndPlay` searches for the
   query plus the artist, opens only that kind's category, and plays the first
   row whose title is the query (or the query followed by " (" or " - ") and
-  whose subtitle credits the artist. Only artist and album matches use the
+  whose subtitle credits the artist (one of its credits, split on ", ",
+  " / ", " & ", " and ", " feat. ", " ft. ", " with " and " x ", equals it,
+  so a tribute act whose name contains the artist's doesn't count). Only artist and album matches use the
   library-first step. With no such row, or nothing playable in it, it throws
   the new `BrowseError.noMatchingItem(kind:artist:)` and plays nothing.
   Without a match, `searchAndPlay` sends the same requests as before.
