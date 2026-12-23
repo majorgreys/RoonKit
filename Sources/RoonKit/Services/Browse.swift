@@ -203,9 +203,39 @@ public struct SearchResults: Sendable, Equatable {
     }
 }
 
+/// What a `searchAndPlay` request must resolve to. With one, `searchAndPlay`
+/// opens only the search category for `kind` and plays a row whose title is
+/// the query (for a track or album, also the query plus a " (…)" / " - …"
+/// suffix) and, when `artist` is given, whose subtitle credits that artist.
+/// It searches "query artist" first and, when that has no such row, the
+/// query alone once. The row's page may only play its own action, open its
+/// own Albums bucket, or open a single row that is the same item again
+/// (Roon's intermediate album level). Nothing else is ever played.
+public struct PlayMatch: Sendable, Equatable {
+    public enum Kind: String, Sendable {
+        case track, album, artist
+    }
+
+    public var kind: Kind
+    /// The artist the track or album must be by. Ignored for `.artist`,
+    /// where the query itself names the artist. Blank counts as none.
+    public var artist: String?
+
+    public init(kind: Kind, artist: String? = nil) {
+        self.kind = kind
+        self.artist = artist
+    }
+}
+
 public enum BrowseError: Error, Equatable {
     case noResults
     case noPlayableMatch
+    /// A `searchAndPlay` with a `PlayMatch` found no row of that kind (by
+    /// that artist, when one was given) with something playable, so it
+    /// played nothing. A match throws this, not `noResults`, also when the
+    /// search found nothing at all or had no category for the kind.
+    /// `artist` is the match's `artist` as given, even for `.artist`.
+    case noMatchingItem(kind: PlayMatch.Kind, artist: String?)
     case actionNotAvailable(requested: BrowseAction, available: [BrowseAction])
     case protocolViolation(String)
 }
@@ -361,9 +391,14 @@ public actor BrowseService {
         query: String,
         zone: ZoneID,
         action: BrowseAction = .playNow,
-        multiSessionKey: String? = nil
+        multiSessionKey: String? = nil,
+        match: PlayMatch? = nil
     ) async throws -> PlayResult {
         let session = multiSessionKey ?? "roonkit-browse-\(UUID().uuidString)"
+
+        if let match {
+            return try await searchAndPlay(query: query, match: match, zone: zone, action: action, session: session)
+        }
 
         // Library hits, looked up before any request. A lookup error just
         // means no hit: the usual strategies still run.
@@ -481,6 +516,133 @@ public actor BrowseService {
         throw BrowseError.noPlayableMatch
     }
 
+    /// `searchAndPlay` with a `PlayMatch`: one search, one category, and a
+    /// row that is the query by the artist, or nothing played at all. It
+    /// never falls back to the unconstrained strategies.
+    private func searchAndPlay(
+        query: String,
+        match: PlayMatch,
+        zone: ZoneID,
+        action: BrowseAction,
+        session: String
+    ) async throws -> PlayResult {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = match.kind == .artist ? nil : match.artist?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+        let notFound = BrowseError.noMatchingItem(kind: match.kind, artist: match.artist)
+
+        // Library-first, for artists and albums only: the library's spelling
+        // of the title is tried before the query's. A lookup error is no hit.
+        var titles = [q]
+        if let library {
+            switch match.kind {
+            case .artist:
+                if let name = try? await library.lookupArtistExact(name: q) {
+                    titles.insert(name, at: 0)
+                }
+            case .album:
+                if let album = try? await library.lookupAlbumExact(title: q),
+                   album.artistName == nil || artist == nil
+                    || Self.normalized(album.artistName!) == Self.normalized(artist!) {
+                    titles.insert(album.title, at: 0)
+                }
+            case .track:
+                break
+            }
+        }
+
+        let category: String
+        switch match.kind {
+        case .track: category = "Tracks"
+        case .album: category = "Albums"
+        case .artist: category = "Artists"
+        }
+
+        // Roon ranks the artist's rows first when the input names them. When
+        // that search has no candidate (it can find nothing at all), search
+        // the query alone once, with the same filter.
+        var inputs = [q]
+        if let artist { inputs.insert("\(q) \(artist)", at: 0) }
+        for input in inputs {
+            let top = try await anchorSearch(query: input, session: session)
+            guard let rows = try await openSearchCategory(category, in: top, session: session, keepZeroRows: true),
+                  let pick = pickMatch(in: rows, titles: titles, kind: match.kind, artist: artist) else {
+                continue
+            }
+            guard let result = try await drillForAction(
+                from: pick,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: 1,
+                originalQuery: q,
+                alternatesPool: top.items.filter { $0.hint != .header },
+                topMatched: pick,
+                strict: true
+            ) else { throw notFound }
+            return result
+        }
+        throw notFound
+    }
+
+    /// The first row by `artist` (when given) whose title is one of
+    /// `titles`, tried in order; for tracks and albums, else one that is
+    /// the title plus a " (…)" / " - …" suffix. Artists need the exact name.
+    private func pickMatch(in rows: [BrowseItem], titles: [String], kind: PlayMatch.Kind, artist: String?) -> BrowseItem? {
+        let candidates = rows.filter { artist == nil || Self.subtitleNamesArtist($0.subtitle, artist!) }
+        for title in titles {
+            if let exact = candidates.first(where: { Self.normalized($0.title) == Self.normalized(title) }) {
+                return exact
+            }
+            if kind != .artist, let suffixed = candidates.first(where: { Self.titleIsQueryWithSuffix($0.title, title) }) {
+                return suffixed
+            }
+        }
+        return nil
+    }
+
+    private static func normalized(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// "White Rabbit - Remastered" or "Fearless (Taylor's Version)" for the
+    /// query "White Rabbit" or "Fearless"; never "Fearless Hearts".
+    static func titleIsQueryWithSuffix(_ title: String, _ query: String) -> Bool {
+        let t = normalized(title), q = normalized(query)
+        return t.hasPrefix(q + " (") || t.hasPrefix(q + " - ")
+    }
+
+    /// True when a row's subtitle credits `artist`. Roon's `[[id|Name]]` link
+    /// markup is stripped, then the subtitle is split into credits on ", ",
+    /// " / ", " & ", " and ", " feat. ", " ft. " and " with ". A
+    /// credit must equal the artist (trimmed, ignoring case): "Bruce
+    /// Springsteen & The E Street Band" credits Bruce Springsteen, and
+    /// "Jefferson Airplane Tribute Band" does not credit Jefferson Airplane.
+    /// An artist whose own name has a separator ("Simon & Garfunkel") matches
+    /// the same run of credits. Containing the query is never enough.
+    static func subtitleNamesArtist(_ subtitle: String?, _ artist: String) -> Bool {
+        guard let subtitle else { return false }
+        let stripped = subtitle
+            .replacingOccurrences(of: #"\[\[[^|\]]*\|"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "]]", with: "")
+        let credits = splitCredits(stripped)
+        let wanted = splitCredits(artist)
+        guard !wanted.isEmpty, credits.count >= wanted.count else { return false }
+        return (0...(credits.count - wanted.count)).contains { i in
+            Array(credits[i..<(i + wanted.count)]) == wanted
+        }
+    }
+
+    private static func splitCredits(_ s: String) -> [String] {
+        s.lowercased()
+            .replacingOccurrences(of: #",(?= )| (?:/|&|and|feat\.|ft\.|with)(?= )"#,
+                                  with: "\u{1F}", options: .regularExpression)
+            .split(separator: "\u{1F}")
+            .map { normalized(String($0)) }
+            .filter { !$0.isEmpty }
+    }
+
     /// Resets `session` to a new search for `query` and loads its top level.
     /// The keys in the result are valid until the session moves.
     private func anchorSearch(query: String, session: String) async throws -> BrowseLoadResponse {
@@ -496,8 +658,11 @@ public actor BrowseService {
     /// Opens the category header `name` (Artists, Albums, Tracks) of `top`,
     /// which must be the session's current load, and returns its rows
     /// without headers or stubs. Nil when `top` has no such header with
-    /// results and a key.
-    private func openSearchCategory(_ name: String, in top: BrowseLoadResponse, session: String) async throws -> [BrowseItem]? {
+    /// results and a key. With `keepZeroRows`, rows whose subtitle starts
+    /// "0 " stay: Roon labels every streaming-only artist "0 Albums".
+    private func openSearchCategory(
+        _ name: String, in top: BrowseLoadResponse, session: String, keepZeroRows: Bool = false
+    ) async throws -> [BrowseItem]? {
         guard let header = top.items.first(where: { $0.title == name && hasResults($0) }),
               let key = header.itemKey else { return nil }
         _ = try await browse(BrowseRequest(
@@ -506,7 +671,7 @@ public actor BrowseService {
             multiSessionKey: session
         ))
         let loaded = try await load(hierarchy: "search", multiSessionKey: session)
-        return loaded.items.filter { $0.hint != .header && !isStub($0) }
+        return loaded.items.filter { $0.hint != .header && (keepZeroRows || !isStub($0)) }
     }
 
     // MARK: - Discovery (search without acting)
@@ -927,7 +1092,8 @@ public actor BrowseService {
         originalQuery: String,
         alternatesPool: [BrowseItem],
         topMatched: BrowseItem,
-        hierarchy: String = "search"
+        hierarchy: String = "search",
+        strict: Bool = false
     ) async throws -> PlayResult? {
         guard depth < Self.maxDrillDepth, let key = item.itemKey else { return nil }
 
@@ -938,6 +1104,28 @@ public actor BrowseService {
         ))
         let loaded = try await load(hierarchy: hierarchy, multiSessionKey: session)
         let items = loaded.items
+
+        // Strict (a `PlayMatch`): Roon can put an intermediate level under
+        // the matched row, a page whose only row is the same item again
+        // (same title, and same image when the row has one), as a `list`
+        // (Roon 2.75 albums) or an `action_list` (tracks). Descend through
+        // it, still strictly, within `maxDrillDepth`. This runs before the
+        // action check: the wrapper's title is the item's, and a title like
+        // "Radio City" would otherwise be taken for an action.
+        if strict, let wrapper = sameItemWrapper(in: items, of: item) {
+            return try await drillForAction(
+                from: wrapper,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: depth + 1,
+                originalQuery: originalQuery,
+                alternatesPool: alternatesPool,
+                topMatched: topMatched,
+                hierarchy: hierarchy,
+                strict: true
+            )
+        }
 
         // 1. Try to play directly from this load.
         let availableActions = items.compactMap { recognizeAction($0.title) }
@@ -973,7 +1161,10 @@ public actor BrowseService {
                 zoneOrOutputIds: [zone.rawValue],
                 multiSessionKey: session
             ))
-            if triggerResponse.action == "list" {
+            // Only an `action_list` row ("Play Artist", "Play Album") opens
+            // a sub-list of actions to press. After a real `action`, a
+            // `list` reply means Roon stepped back a level: the press took.
+            if triggerResponse.action == "list" && chosenItem.hint == .actionList {
                 let subLoad = try await load(hierarchy: hierarchy, multiSessionKey: session)
                 let actionItems = subLoad.items.filter { $0.hint == .action }
                 let requested = actionItems.first(where: { matches(action: action, title: $0.title) })
@@ -1002,6 +1193,10 @@ public actor BrowseService {
         let drillable = items.filter { !isStub($0) && $0.hint == .list && $0.itemKey != nil }
         if drillable.isEmpty { return nil }
 
+        // Strict (a `PlayMatch`): the matched row's page may only open its
+        // own Albums / Top albums bucket, never "Appears On" or the like.
+        // The bucket holds the row's own albums, so inside it the usual
+        // pick applies.
         if let albumsBucket = drillable.first(where: { $0.title.lowercased() == "albums" || $0.title.lowercased() == "top albums" }) {
             if let result = try await drillForAction(
                 from: albumsBucket,
@@ -1017,6 +1212,7 @@ public actor BrowseService {
                 return result
             }
         }
+        if strict { return nil }
 
         let pick = pickBestMatchInList(query: originalQuery, in: drillable) ?? drillable.first
         guard let pick else { return nil }
@@ -1315,6 +1511,18 @@ public actor BrowseService {
         return page
     }
 
+    /// The page's only row when it is `item` again: the same title (trimmed,
+    /// case-insensitive) and, when `item` has an image, the same image,
+    /// with a key and a `list` or `action_list` hint.
+    private func sameItemWrapper(in page: [BrowseItem], of item: BrowseItem) -> BrowseItem? {
+        let rows = page.filter { $0.hint != .header }
+        guard rows.count == 1, let only = rows.first, only.itemKey != nil,
+              only.hint == .list || only.hint == .actionList,
+              Self.normalized(only.title) == Self.normalized(item.title) else { return nil }
+        if let image = item.imageKey, only.imageKey != image { return nil }
+        return only
+    }
+
     /// The page's only item when it is the album again rather than a track:
     /// a single `list` row with the album's title (case-insensitive) and,
     /// when `imageKey` is given, that image. Pages with "Play Album" or
@@ -1449,4 +1657,8 @@ public actor BrowseService {
         }
         return nil
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

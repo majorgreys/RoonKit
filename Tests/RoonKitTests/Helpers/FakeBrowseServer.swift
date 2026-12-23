@@ -62,6 +62,7 @@ actor FakeBrowseServer {
     private var closeAtRequest: Int?
     /// Stop answering from the Nth browse/load request on (1-based), leaving the caller waiting.
     private var holdAtRequest: Int?
+    private var stepsBackAfterPress = false
 
     private(set) var invalidItemKeys: [String] = []
     /// `item_key`s sent that no earlier `load` reply handed out.
@@ -77,6 +78,9 @@ actor FakeBrowseServer {
     }
 
     func failDrill(of title: String) { failingDrills.insert(title) }
+    /// Pressing an action (a leaf) with a zone steps back a level and answers
+    /// `list`, as Roon does after Queue / Add Next on a track.
+    func stepBackAfterActionPress() { stepsBackAfterPress = true }
     /// The drill of `title` opens `node` instead (Roon opened the wrong list).
     func misroute(drillOf title: String, to node: Node) { misroutes[title] = node }
     func closeSocket(atRequest n: Int) { closeAtRequest = n }
@@ -225,6 +229,11 @@ actor FakeBrowseServer {
             openedTitles.append(child.title)
             if failingDrills.contains(child.title) { return (failStatus, nil) }
             guard child.children != nil else {
+                if stepsBackAfterPress, body["zone_or_output_id"] != nil, s.count > 1 {
+                    s.removeLast()
+                    rekeyTop(&s)
+                    return ("Success", ["action": "list", "list": listJSON(s)])
+                }
                 return ("Success", ["action": "none"])
             }
             s.append(Frame(node: misroutes[child.title] ?? child, levelId: nextLevelId()))

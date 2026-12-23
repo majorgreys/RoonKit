@@ -86,6 +86,10 @@ Other calls on `RoonClient`:
   browse session). Pass a `LibraryLookup` to `RoonClient` and `searchAndPlay`
   checks the query against your library first: an exact artist or album name
   opens the search's Artists or Albums category and plays that row.
+  When you know what you want, pass `match: PlayMatch(kind: .track, artist:
+  "Jefferson Airplane")`: `searchAndPlay` then plays only a track (or album,
+  or artist) with that title by that artist, and throws
+  `BrowseError.noMatchingItem` instead of playing anything else.
 - **Images:** `image(_:scale:)` returns the image data.
 - **Zones:** `groupOutputs`, `ungroupOutputs`, `transferZone`.
 

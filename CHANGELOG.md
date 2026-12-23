@@ -5,6 +5,42 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
+## 0.4.0 - 2026-12-22
+
+### Added
+
+- `PlayMatch` (`kind`: track, album or artist; optional `artist`) and a
+  `match:` parameter on `BrowseService.searchAndPlay` and
+  `RoonClient.searchAndPlay`. With a match, `searchAndPlay` searches for the
+  query plus the artist, opens only that kind's category, and plays the first
+  row whose title is the query and whose subtitle credits the artist. A track
+  or album title may add " (…)" or " - …"; an artist needs the exact name. A
+  credit is one part of the subtitle split on ", ", " / ", " & ", " and ",
+  " feat. ", " ft. " and " with ", and must equal the artist, so a tribute
+  act whose name contains the artist's doesn't count. When the first search
+  has no such row, it searches the query alone once, with the same filter. A
+  blank artist counts as none. Only artist and album matches use the
+  library-first step. The matched row's page may play its own action, open its
+  own Albums bucket, or open a single row that is the same item again (Roon's
+  intermediate album level), nothing else. With no such row, or nothing
+  playable in it, it throws the new `BrowseError.noMatchingItem(kind:artist:)`
+  and plays nothing. Without a match, `searchAndPlay` sends the same requests
+  as before.
+- With a match, the same-item level may be an `action_list` row (Roon's track
+  rows open one), and rows labelled "0 Albums" count: Roon labels every
+  streaming-only artist that way.
+
+### Fixed
+
+- After pressing a real action (Queue, Add Next), a `list` reply means Roon
+  stepped back a level, and `searchAndPlay` now reports success. It used to
+  look for sub-actions there and threw `actionNotAvailable` though the track
+  was queued. Only an `action_list` row ("Play Artist") opens a sub-list.
+
+- A caller that knows what it wants can now stop `searchAndPlay` from playing
+  a row whose subtitle merely contains the query, such as an album by an
+  artist named "White Rabbit" for Jefferson Airplane's "White Rabbit".
+
 ## 0.3.0 - 2026-12-22
 
 ### Changed (breaking)
