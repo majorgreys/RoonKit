@@ -1105,6 +1105,28 @@ public actor BrowseService {
         let loaded = try await load(hierarchy: hierarchy, multiSessionKey: session)
         let items = loaded.items
 
+        // Strict (a `PlayMatch`): Roon can put an intermediate level under
+        // the matched row, a page whose only row is the same item again
+        // (same title, and same image when the row has one), as a `list`
+        // (Roon 2.75 albums) or an `action_list` (tracks). Descend through
+        // it, still strictly, within `maxDrillDepth`. This runs before the
+        // action check: the wrapper's title is the item's, and a title like
+        // "Radio City" would otherwise be taken for an action.
+        if strict, let wrapper = sameItemWrapper(in: items, of: item) {
+            return try await drillForAction(
+                from: wrapper,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: depth + 1,
+                originalQuery: originalQuery,
+                alternatesPool: alternatesPool,
+                topMatched: topMatched,
+                hierarchy: hierarchy,
+                strict: true
+            )
+        }
+
         // 1. Try to play directly from this load.
         let availableActions = items.compactMap { recognizeAction($0.title) }
         // A queue request never presses an action that replaces playback.
@@ -1163,26 +1185,6 @@ public actor BrowseService {
             }
             let alternates = Array(alternatesPool.prefix(6).filter { $0.itemKey != topMatched.itemKey }.prefix(5))
             return PlayResult(matchedItem: topMatched, action: pressedAction, alternates: alternates)
-        }
-
-        // Strict (a `PlayMatch`): Roon can put an intermediate level under
-        // the matched row, a page whose only row is the same item again
-        // (same title, and same image when the row has one), as a `list`
-        // (Roon 2.75 albums) or an `action_list` (tracks). Descend through
-        // it, still strictly, within `maxDrillDepth`.
-        if strict, let wrapper = sameItemWrapper(in: items, of: item) {
-            return try await drillForAction(
-                from: wrapper,
-                session: session,
-                action: action,
-                zone: zone,
-                depth: depth + 1,
-                originalQuery: originalQuery,
-                alternatesPool: alternatesPool,
-                topMatched: topMatched,
-                hierarchy: hierarchy,
-                strict: true
-            )
         }
 
         let drillable = items.filter { !isStub($0) && $0.hint == .list && $0.itemKey != nil }

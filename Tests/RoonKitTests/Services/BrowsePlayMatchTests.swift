@@ -366,6 +366,32 @@ final class BrowsePlayMatchTests: XCTestCase {
         XCTAssertEqual(opened, ["Tracks", "Radio Ga Ga", "Radio Ga Ga", "Queue"])
     }
 
+    /// An album titled like an action ("Radio City") behind Roon's list
+    /// wrapper: the wrapper is the album again, not an action to press.
+    func test_matchAlbum_actionWordWrapperIsFollowed() async throws {
+        let page = Node("Radio City", subtitle: "[[13|Big Star]]", imageKey: "rc", hint: "list", children: [
+            .init("Play Album", hint: "action_list", children: actions()),
+            .init("1. O My Soul", subtitle: "Big Star"),
+        ])
+        let wrapped = Node("Radio City", subtitle: "[[13|Big Star]]", imageKey: "rc", hint: "list", children: [page])
+        let tree = results("Radio City Big Star", albums: [wrapped])
+
+        for (action, pressed) in [(BrowseAction.addToQueue, "Queue"), (.playNow, "Play Now")] {
+            let (svc, server) = try await harness(["Radio City Big Star": tree])
+            do {
+                let result = try await svc.searchAndPlay(
+                    query: "Radio City", zone: zone, action: action, multiSessionKey: session,
+                    match: PlayMatch(kind: .album, artist: "Big Star"))
+                XCTAssertEqual(result.action, action)
+            } catch {
+                XCTFail("\(action): the wrapper is the album again, got \(error)")
+            }
+            let opened = await server.openedTitles
+            XCTAssertEqual(opened, ["Albums", "Radio City", "Radio City", "Play Album", pressed], "\(action)")
+            await server.stop()
+        }
+    }
+
     /// Live trace (Model 500, addToQueue): Roon labels streaming-only
     /// artists "0 Albums", in the top level and in Artists. They are real.
     func test_matchArtist_zeroAlbumsRowIsARealArtist() async throws {
