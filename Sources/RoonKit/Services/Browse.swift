@@ -594,7 +594,7 @@ public actor BrowseService {
 
     /// True when a row's subtitle credits `artist`. Roon's `[[id|Name]]` link
     /// markup is stripped, then the subtitle is split into credits on ", ",
-    /// " / ", " & ", " and ", " feat. ", " ft. ", " with " and " x ". A
+    /// " / ", " & ", " and ", " feat. ", " ft. " and " with ". A
     /// credit must equal the artist (trimmed, ignoring case): "Bruce
     /// Springsteen & The E Street Band" credits Bruce Springsteen, and
     /// "Jefferson Airplane Tribute Band" does not credit Jefferson Airplane.
@@ -615,7 +615,7 @@ public actor BrowseService {
 
     private static func splitCredits(_ s: String) -> [String] {
         s.lowercased()
-            .replacingOccurrences(of: #",(?= )| (?:/|&|and|feat\.|ft\.|with|x)(?= )"#,
+            .replacingOccurrences(of: #",(?= )| (?:/|&|and|feat\.|ft\.|with)(?= )"#,
                                   with: "\u{1F}", options: .regularExpression)
             .split(separator: "\u{1F}")
             .map { normalized(String($0)) }

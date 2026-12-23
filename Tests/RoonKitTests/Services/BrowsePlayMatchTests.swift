@@ -176,7 +176,6 @@ final class BrowsePlayMatchTests: XCTestCase {
             ("Bruce Springsteen & The E Street Band", "Bruce Springsteen"),
             ("Lil Nas X ft. Billy Ray Cyrus", "Billy Ray Cyrus"),
             ("Santana with Rob Thomas", "Rob Thomas"),
-            ("Skrillex x Diplo", "diplo"),
         ]
         for (subtitle, artist) in yes {
             XCTAssertTrue(BrowseService.subtitleNamesArtist(subtitle, artist), "\(subtitle) names \(artist)")
@@ -213,6 +212,23 @@ final class BrowsePlayMatchTests: XCTestCase {
         }
         let pressed = await pressedAny(server)
         XCTAssertFalse(pressed)
+    }
+
+    func test_matchArtistWhoseNameEndsInX() async throws {
+        let tree = results("Old Town Road Lil Nas X", tracks: [
+            trackRow("Old Town Road - Remix", subtitle: "Lil Nas X ft. Billy Ray Cyrus"),
+        ])
+        let (svc, server) = try await harness(["Old Town Road Lil Nas X": tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "Old Town Road", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "Lil Nas X"))
+            XCTAssertEqual(result.matchedItem?.subtitle, "Lil Nas X ft. Billy Ray Cyrus")
+        } catch {
+            XCTFail("Lil Nas X is credited, got \(error)")
+        }
     }
 
     func test_matchAcceptsTheArtistsBand() async throws {
