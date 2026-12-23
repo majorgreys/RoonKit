@@ -267,6 +267,72 @@ final class BrowsePlayMatchTests: XCTestCase {
         XCTAssertFalse(opened.contains("Appears On"))
     }
 
+    /// Roon 2.75's intermediate album level (live trace "DJ-Kicks: Djrum",
+    /// see BrowseAlbumTracksTests): the album's page is one `list` row, the
+    /// album again with the same title and image, and only its page has
+    /// "Play Album".
+    func test_matchAlbum_followsRoonsSameTitleWrapper() async throws {
+        let page = Node("DJ-Kicks: Djrum", subtitle: "[[1488250|Djrum]]", imageKey: "b2756", hint: "list", children: [
+            .init("Play Album", hint: "action_list", children: actions()),
+            .init("1-1 Glastonbury Ocean Soundscape (Mixed)", subtitle: "Chris Watson"),
+        ])
+        let wrapped = Node("DJ-Kicks: Djrum", subtitle: "[[1488250|Djrum]]", imageKey: "b2756", hint: "list", children: [page])
+        let tree = results("DJ-Kicks: Djrum Djrum", albums: [wrapped])
+        let (svc, server) = try await harness(["DJ-Kicks: Djrum Djrum": tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "DJ-Kicks: Djrum", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .album, artist: "Djrum"))
+            XCTAssertEqual(result.matchedItem?.title, "DJ-Kicks: Djrum")
+            XCTAssertEqual(result.action, .playNow)
+        } catch {
+            XCTFail("the wrapper is the album again, got \(error)")
+        }
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Albums", "DJ-Kicks: Djrum", "DJ-Kicks: Djrum", "Play Album", "Play Now"])
+    }
+
+    /// The same wrapper shape on a track row.
+    func test_matchTrack_followsSameTitleWrapper() async throws {
+        let inner = Node("White Rabbit", subtitle: "Jefferson Airplane", imageKey: "t1", hint: "list", children: actions())
+        let wrapped = Node("White Rabbit", subtitle: "Jefferson Airplane", imageKey: "t1", hint: "list", children: [inner])
+        let tree = results("White Rabbit Jefferson Airplane", tracks: [wrapped])
+        let (svc, server) = try await harness(["White Rabbit Jefferson Airplane": tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "White Rabbit", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+            XCTAssertEqual(result.action, .playNow)
+        } catch {
+            XCTFail("the wrapper is the track again, got \(error)")
+        }
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Tracks", "White Rabbit", "White Rabbit", "Play Now"])
+    }
+
+    /// A single row with another title is not a wrapper.
+    func test_matchAlbum_singleRowWithAnotherTitleIsNotAWrapper() async throws {
+        let other = albumRow("Somebody's Compilation", subtitle: "[[11|Various Artists]]")
+        let page = Node("Music Box", subtitle: "[[3|Mariah Carey]]", hint: "list", children: [other])
+        let (svc, server) = try await harness(["Music Box Mariah Carey": results("Music Box Mariah Carey", albums: [page])])
+        defer { Task { await server.stop() } }
+
+        do {
+            let r = try await svc.searchAndPlay(
+                query: "Music Box", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .album, artist: "Mariah Carey"))
+            XCTFail("played \(String(describing: r.matchedItem))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .album, artist: "Mariah Carey"))
+        }
+        let pressed = await pressedAny(server)
+        XCTAssertFalse(pressed)
+    }
+
     func test_matchRetriesWithTheQueryAlone() async throws {
         // "Let It Be The Beatles" finds nothing; "Let It Be" finds a cover
         // first, then the Beatles' track.

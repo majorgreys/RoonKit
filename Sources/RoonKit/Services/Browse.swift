@@ -208,8 +208,9 @@ public struct SearchResults: Sendable, Equatable {
 /// the query (for a track or album, also the query plus a " (…)" / " - …"
 /// suffix) and, when `artist` is given, whose subtitle credits that artist.
 /// It searches "query artist" first and, when that has no such row, the
-/// query alone once. The row's page may only play its own action or open
-/// its own Albums bucket. Nothing else is ever played.
+/// query alone once. The row's page may only play its own action, open its
+/// own Albums bucket, or open a single row that is the same item again
+/// (Roon's intermediate album level). Nothing else is ever played.
 public struct PlayMatch: Sendable, Equatable {
     public enum Kind: String, Sendable {
         case track, album, artist
@@ -1183,7 +1184,27 @@ public actor BrowseService {
                 return result
             }
         }
-        if strict { return nil }
+        if strict {
+            // Roon 2.75 can put an intermediate level under an album (or
+            // track) row: a single `list` row that is the same item again,
+            // same title and image. Strict mode descends through that
+            // wrapper only, within `maxDrillDepth`.
+            guard let wrapper = albumWrapper(in: items, album: item, imageKey: item.imageKey.map(ImageKey.init(rawValue:))) else {
+                return nil
+            }
+            return try await drillForAction(
+                from: wrapper,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: depth + 1,
+                originalQuery: originalQuery,
+                alternatesPool: alternatesPool,
+                topMatched: topMatched,
+                hierarchy: hierarchy,
+                strict: true
+            )
+        }
 
         let pick = pickBestMatchInList(query: originalQuery, in: drillable) ?? drillable.first
         guard let pick else { return nil }
