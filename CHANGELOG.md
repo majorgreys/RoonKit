@@ -5,6 +5,26 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
+## 0.4.0 - Unreleased
+
+### Added
+
+- `PlayMatch` (`kind`: track, album or artist; optional `artist`) and a
+  `match:` parameter on `BrowseService.searchAndPlay` and
+  `RoonClient.searchAndPlay`. With a match, `searchAndPlay` searches for the
+  query plus the artist, opens only that kind's category, and plays the first
+  row whose title is the query (or the query followed by " (" or " - ") and
+  whose subtitle credits the artist. Only artist and album matches use the
+  library-first step. With no such row, or nothing playable in it, it throws
+  the new `BrowseError.noMatchingItem(kind:artist:)` and plays nothing.
+  Without a match, `searchAndPlay` sends the same requests as before.
+
+### Fixed
+
+- A caller that knows what it wants can now stop `searchAndPlay` from playing
+  a row whose subtitle merely contains the query, such as an album by an
+  artist named "White Rabbit" for Jefferson Airplane's "White Rabbit".
+
 ## 0.3.0 - 2026-12-22
 
 ### Changed (breaking)
