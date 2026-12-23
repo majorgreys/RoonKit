@@ -566,7 +566,7 @@ public actor BrowseService {
         if let artist { inputs.insert("\(q) \(artist)", at: 0) }
         for input in inputs {
             let top = try await anchorSearch(query: input, session: session)
-            guard let rows = try await openSearchCategory(category, in: top, session: session),
+            guard let rows = try await openSearchCategory(category, in: top, session: session, keepZeroRows: true),
                   let pick = pickMatch(in: rows, titles: titles, kind: match.kind, artist: artist) else {
                 continue
             }
@@ -658,8 +658,11 @@ public actor BrowseService {
     /// Opens the category header `name` (Artists, Albums, Tracks) of `top`,
     /// which must be the session's current load, and returns its rows
     /// without headers or stubs. Nil when `top` has no such header with
-    /// results and a key.
-    private func openSearchCategory(_ name: String, in top: BrowseLoadResponse, session: String) async throws -> [BrowseItem]? {
+    /// results and a key. With `keepZeroRows`, rows whose subtitle starts
+    /// "0 " stay: Roon labels every streaming-only artist "0 Albums".
+    private func openSearchCategory(
+        _ name: String, in top: BrowseLoadResponse, session: String, keepZeroRows: Bool = false
+    ) async throws -> [BrowseItem]? {
         guard let header = top.items.first(where: { $0.title == name && hasResults($0) }),
               let key = header.itemKey else { return nil }
         _ = try await browse(BrowseRequest(
@@ -668,7 +671,7 @@ public actor BrowseService {
             multiSessionKey: session
         ))
         let loaded = try await load(hierarchy: "search", multiSessionKey: session)
-        return loaded.items.filter { $0.hint != .header && !isStub($0) }
+        return loaded.items.filter { $0.hint != .header && (keepZeroRows || !isStub($0)) }
     }
 
     // MARK: - Discovery (search without acting)
@@ -1162,6 +1165,26 @@ public actor BrowseService {
             return PlayResult(matchedItem: topMatched, action: pressedAction, alternates: alternates)
         }
 
+        // Strict (a `PlayMatch`): Roon can put an intermediate level under
+        // the matched row, a page whose only row is the same item again
+        // (same title, and same image when the row has one), as a `list`
+        // (Roon 2.75 albums) or an `action_list` (tracks). Descend through
+        // it, still strictly, within `maxDrillDepth`.
+        if strict, let wrapper = sameItemWrapper(in: items, of: item) {
+            return try await drillForAction(
+                from: wrapper,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: depth + 1,
+                originalQuery: originalQuery,
+                alternatesPool: alternatesPool,
+                topMatched: topMatched,
+                hierarchy: hierarchy,
+                strict: true
+            )
+        }
+
         let drillable = items.filter { !isStub($0) && $0.hint == .list && $0.itemKey != nil }
         if drillable.isEmpty { return nil }
 
@@ -1184,27 +1207,7 @@ public actor BrowseService {
                 return result
             }
         }
-        if strict {
-            // Roon 2.75 can put an intermediate level under an album (or
-            // track) row: a single `list` row that is the same item again,
-            // same title and image. Strict mode descends through that
-            // wrapper only, within `maxDrillDepth`.
-            guard let wrapper = albumWrapper(in: items, album: item, imageKey: item.imageKey.map(ImageKey.init(rawValue:))) else {
-                return nil
-            }
-            return try await drillForAction(
-                from: wrapper,
-                session: session,
-                action: action,
-                zone: zone,
-                depth: depth + 1,
-                originalQuery: originalQuery,
-                alternatesPool: alternatesPool,
-                topMatched: topMatched,
-                hierarchy: hierarchy,
-                strict: true
-            )
-        }
+        if strict { return nil }
 
         let pick = pickBestMatchInList(query: originalQuery, in: drillable) ?? drillable.first
         guard let pick else { return nil }
@@ -1501,6 +1504,18 @@ public actor BrowseService {
         // Still a wrapper after the bound: not an album page we understand.
         if albumWrapper(in: page, album: album, imageKey: imageKey) != nil { return nil }
         return page
+    }
+
+    /// The page's only row when it is `item` again: the same title (trimmed,
+    /// case-insensitive) and, when `item` has an image, the same image,
+    /// with a key and a `list` or `action_list` hint.
+    private func sameItemWrapper(in page: [BrowseItem], of item: BrowseItem) -> BrowseItem? {
+        let rows = page.filter { $0.hint != .header }
+        guard rows.count == 1, let only = rows.first, only.itemKey != nil,
+              only.hint == .list || only.hint == .actionList,
+              Self.normalized(only.title) == Self.normalized(item.title) else { return nil }
+        if let image = item.imageKey, only.imageKey != image { return nil }
+        return only
     }
 
     /// The page's only item when it is the album again rather than a track:

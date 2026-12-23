@@ -314,6 +314,94 @@ final class BrowsePlayMatchTests: XCTestCase {
         XCTAssertEqual(opened, ["Tracks", "White Rabbit", "White Rabbit", "Play Now"])
     }
 
+    /// Live trace (White Rabbit, addToQueue): opening the Tracks row loads
+    /// exactly one row, the same track again as `action_list` with the same
+    /// image; only that row opens the actions.
+    func test_matchTrack_followsActionListWrapper() async throws {
+        let sub = "Grace Slick, Jefferson Airplane"
+        let inner = Node("White Rabbit", subtitle: sub, imageKey: "4e086", hint: "action_list", children: actions())
+        let pick = Node("White Rabbit", subtitle: sub, imageKey: "4e086", hint: "action_list", children: [inner])
+        let other = Node("White Rabbit", subtitle: sub, imageKey: "c5a7c", hint: "action_list", children: actions())
+        let input = "White Rabbit Jefferson Airplane"
+        let tree = Node(input, children: [
+            .init("White Rabbit", subtitle: sub, imageKey: "4e086", hint: "action_list", children: [inner]),
+            .init("Albums", subtitle: "6 Results", hint: "list", children: [albumRow("Surrealistic Pillow", subtitle: "[[1|Jefferson Airplane]]")]),
+            .init("Tracks", subtitle: "14 Results", hint: "list", children: [pick, other]),
+        ])
+        let (svc, server) = try await harness([input: tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "White Rabbit", zone: zone, action: .addToQueue, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+            XCTAssertEqual(result.action, .addToQueue)
+            XCTAssertEqual(result.matchedItem?.imageKey, "4e086")
+        } catch {
+            XCTFail("the action_list wrapper is the track again, got \(error)")
+        }
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Tracks", "White Rabbit", "White Rabbit", "Queue"])
+        let invalid = await server.invalidItemKeys
+        XCTAssertEqual(invalid, [])
+    }
+
+    /// The wrapper row carries the track's title, which can contain an
+    /// action keyword ("Radio"). It is the track again, not an action.
+    func test_matchTrack_wrapperTitledLikeAnActionIsNotPressed() async throws {
+        let inner = Node("Radio Ga Ga", subtitle: "Queen", imageKey: "q1", hint: "action_list", children: actions())
+        let pick = Node("Radio Ga Ga", subtitle: "Queen", imageKey: "q1", hint: "action_list", children: [inner])
+        let (svc, server) = try await harness(["Radio Ga Ga Queen": results("Radio Ga Ga Queen", tracks: [pick])])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "Radio Ga Ga", zone: zone, action: .addToQueue, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "Queen"))
+            XCTAssertEqual(result.action, .addToQueue)
+        } catch {
+            XCTFail("got \(error)")
+        }
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Tracks", "Radio Ga Ga", "Radio Ga Ga", "Queue"])
+    }
+
+    /// Live trace (Model 500, addToQueue): Roon labels streaming-only
+    /// artists "0 Albums", in the top level and in Artists. They are real.
+    func test_matchArtist_zeroAlbumsRowIsARealArtist() async throws {
+        let model500 = Node("Model 500", subtitle: "0 Albums", imageKey: "62ce0", hint: "list", children: [
+            .init("Play Artist", hint: "action_list", children: actions()),
+            albumRow("Sonic Sunset", subtitle: "[[12|Model 500]]"),
+        ])
+        let tree = Node("Model 500", children: [
+            model500,
+            .init("Artists", subtitle: "2 Results", hint: "list", children: [
+                model500,
+                .init("Model 500 & 3MB", subtitle: "0 Albums", hint: "list", children: [
+                    .init("Play Artist", hint: "action_list", children: actions()),
+                ]),
+            ]),
+            .init("Albums", subtitle: "5 Results", hint: "list", children: [albumRow("Sonic Sunset", subtitle: "[[12|Model 500]]")]),
+            .init("Composers", subtitle: "2 Results", hint: "list", children: []),
+            .init("Tracks", subtitle: "24 Results", hint: "list", children: [trackRow("No UFOs", subtitle: "Model 500")]),
+            .init("Works", subtitle: "1 Result", hint: "list", children: []),
+        ])
+        let (svc, server) = try await harness(["Model 500": tree])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "Model 500", zone: zone, action: .addToQueue, multiSessionKey: session,
+                match: PlayMatch(kind: .artist))
+            XCTAssertEqual(result.matchedItem?.title, "Model 500")
+            XCTAssertEqual(result.action, .addToQueue)
+        } catch {
+            XCTFail("a 0 Albums artist is real, got \(error)")
+        }
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Artists", "Model 500", "Play Artist", "Queue"])
+    }
+
     /// A single row with another title is not a wrapper.
     func test_matchAlbum_singleRowWithAnotherTitleIsNotAWrapper() async throws {
         let other = albumRow("Somebody's Compilation", subtitle: "[[11|Various Artists]]")

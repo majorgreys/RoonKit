@@ -26,6 +26,9 @@ minor versions.
   playable in it, it throws the new `BrowseError.noMatchingItem(kind:artist:)`
   and plays nothing. Without a match, `searchAndPlay` sends the same requests
   as before.
+- With a match, the same-item level may be an `action_list` row (Roon's track
+  rows open one), and rows labelled "0 Albums" count: Roon labels every
+  streaming-only artist that way.
 
 ### Fixed
 
