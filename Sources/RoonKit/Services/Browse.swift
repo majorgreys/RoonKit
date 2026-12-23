@@ -1161,7 +1161,10 @@ public actor BrowseService {
                 zoneOrOutputIds: [zone.rawValue],
                 multiSessionKey: session
             ))
-            if triggerResponse.action == "list" {
+            // Only an `action_list` row ("Play Artist", "Play Album") opens
+            // a sub-list of actions to press. After a real `action`, a
+            // `list` reply means Roon stepped back a level: the press took.
+            if triggerResponse.action == "list" && chosenItem.hint == .actionList {
                 let subLoad = try await load(hierarchy: hierarchy, multiSessionKey: session)
                 let actionItems = subLoad.items.filter { $0.hint == .action }
                 let requested = actionItems.first(where: { matches(action: action, title: $0.title) })

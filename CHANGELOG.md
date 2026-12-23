@@ -32,6 +32,11 @@ minor versions.
 
 ### Fixed
 
+- After pressing a real action (Queue, Add Next), a `list` reply means Roon
+  stepped back a level, and `searchAndPlay` now reports success. It used to
+  look for sub-actions there and threw `actionNotAvailable` though the track
+  was queued. Only an `action_list` row ("Play Artist") opens a sub-list.
+
 - A caller that knows what it wants can now stop `searchAndPlay` from playing
   a row whose subtitle merely contains the query, such as an album by an
   artist named "White Rabbit" for Jefferson Airplane's "White Rabbit".

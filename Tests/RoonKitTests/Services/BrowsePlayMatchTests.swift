@@ -392,6 +392,41 @@ final class BrowsePlayMatchTests: XCTestCase {
         }
     }
 
+    /// Live check 2: after Queue (an `action`) is pressed with the zone,
+    /// Roon steps back a level and answers `list`. The press succeeded:
+    /// nothing more is loaded or pressed. With a match and without.
+    func test_queuePressThatStepsBackIsSuccess() async throws {
+        let sub = "Rhythim Is Rhythim"
+        let wrapper = Node("Strings of Life", subtitle: sub, imageKey: "s1", hint: "action_list", children: actions())
+        let track = Node("Strings of Life", subtitle: sub, imageKey: "s1", hint: "action_list", children: [wrapper])
+        let plainTrack = Node("Strings of Life", subtitle: sub, imageKey: "s1", hint: "action_list", children: actions())
+        let cases: [(String, Node, PlayMatch?)] = [
+            ("Strings of Life Rhythim Is Rhythim", results("Strings of Life Rhythim Is Rhythim", tracks: [track]),
+             PlayMatch(kind: .track, artist: sub)),
+            ("Strings of Life", Node("Strings of Life", children: [plainTrack]), nil),
+        ]
+        for (input, tree, match) in cases {
+            let label = match == nil ? "no match" : "match"
+            let (svc, server) = try await harness([input: tree])
+            await server.stepBackAfterActionPress()
+            do {
+                let result = try await svc.searchAndPlay(
+                    query: "Strings of Life", zone: zone, action: .addToQueue, multiSessionKey: session, match: match)
+                XCTAssertEqual(result.action, .addToQueue, label)
+                XCTAssertEqual(result.matchedItem?.title, "Strings of Life", label)
+            } catch {
+                XCTFail("\(label): the queue press succeeded, got \(error)")
+            }
+            let log = await server.requestLog
+            XCTAssertEqual(log.filter { $0.contains("zone_or_output_ids") }.count, 1, "\(label): one press")
+            XCTAssertTrue(log.last?.contains(#""zone_or_output_ids""#) == true,
+                          "\(label): nothing is loaded after the press, got \(log.last ?? "nil")")
+            let opened = await server.openedTitles
+            XCTAssertEqual(opened.last, "Queue", label)
+            await server.stop()
+        }
+    }
+
     /// Live trace (Model 500, addToQueue): Roon labels streaming-only
     /// artists "0 Albums", in the top level and in Artists. They are real.
     func test_matchArtist_zeroAlbumsRowIsARealArtist() async throws {
