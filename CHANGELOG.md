@@ -13,13 +13,18 @@ minor versions.
   `match:` parameter on `BrowseService.searchAndPlay` and
   `RoonClient.searchAndPlay`. With a match, `searchAndPlay` searches for the
   query plus the artist, opens only that kind's category, and plays the first
-  row whose title is the query (or the query followed by " (" or " - ") and
-  whose subtitle credits the artist (one of its credits, split on ", ",
-  " / ", " & ", " and ", " feat. ", " ft. " and " with ", equals it,
-  so a tribute act whose name contains the artist's doesn't count). Only artist and album matches use the
-  library-first step. With no such row, or nothing playable in it, it throws
-  the new `BrowseError.noMatchingItem(kind:artist:)` and plays nothing.
-  Without a match, `searchAndPlay` sends the same requests as before.
+  row whose title is the query and whose subtitle credits the artist. A track
+  or album title may add " (…)" or " - …"; an artist needs the exact name. A
+  credit is one part of the subtitle split on ", ", " / ", " & ", " and ",
+  " feat. ", " ft. " and " with ", and must equal the artist, so a tribute
+  act whose name contains the artist's doesn't count. When the first search
+  has no such row, it searches the query alone once, with the same filter. A
+  blank artist counts as none. Only artist and album matches use the
+  library-first step. The matched row's page may play its own action or open
+  its own Albums bucket, nothing else. With no such row, or nothing playable
+  in it, it throws the new `BrowseError.noMatchingItem(kind:artist:)` and
+  plays nothing. Without a match, `searchAndPlay` sends the same requests as
+  before.
 
 ### Fixed
 

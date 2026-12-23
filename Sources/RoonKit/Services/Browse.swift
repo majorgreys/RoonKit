@@ -205,8 +205,11 @@ public struct SearchResults: Sendable, Equatable {
 
 /// What a `searchAndPlay` request must resolve to. With one, `searchAndPlay`
 /// opens only the search category for `kind` and plays a row whose title is
-/// the query (or the query plus a " (…)" / " - …" suffix) and, when `artist`
-/// is given, whose subtitle names that artist. Nothing else is ever played.
+/// the query (for a track or album, also the query plus a " (…)" / " - …"
+/// suffix) and, when `artist` is given, whose subtitle credits that artist.
+/// It searches "query artist" first and, when that has no such row, the
+/// query alone once. The row's page may only play its own action or open
+/// its own Albums bucket. Nothing else is ever played.
 public struct PlayMatch: Sendable, Equatable {
     public enum Kind: String, Sendable {
         case track, album, artist
@@ -214,7 +217,7 @@ public struct PlayMatch: Sendable, Equatable {
 
     public var kind: Kind
     /// The artist the track or album must be by. Ignored for `.artist`,
-    /// where the query itself names the artist.
+    /// where the query itself names the artist. Blank counts as none.
     public var artist: String?
 
     public init(kind: Kind, artist: String? = nil) {
@@ -523,7 +526,9 @@ public actor BrowseService {
         session: String
     ) async throws -> PlayResult {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let artist = match.kind == .artist ? nil : match.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = match.kind == .artist ? nil : match.artist?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
         let notFound = BrowseError.noMatchingItem(kind: match.kind, artist: match.artist)
 
         // Library-first, for artists and albums only: the library's spelling
@@ -546,39 +551,54 @@ public actor BrowseService {
             }
         }
 
-        // Roon ranks the artist's rows first when the input names them.
-        let input = artist.map { "\(q) \($0)" } ?? q
-        let top = try await anchorSearch(query: input, session: session)
         let category: String
         switch match.kind {
         case .track: category = "Tracks"
         case .album: category = "Albums"
         case .artist: category = "Artists"
         }
-        guard let rows = try await openSearchCategory(category, in: top, session: session) else {
-            throw notFound
-        }
-        let candidates = rows.filter { artist == nil || Self.subtitleNamesArtist($0.subtitle, artist!) }
-        var pick: BrowseItem?
-        for title in titles {
-            pick = candidates.first { Self.normalized($0.title) == Self.normalized(title) }
-                ?? candidates.first { Self.titleIsQueryWithSuffix($0.title, title) }
-            if pick != nil { break }
-        }
-        guard let pick else { throw notFound }
 
-        let alternatesPool = top.items.filter { $0.hint != .header }
-        guard let result = try await drillForAction(
-            from: pick,
-            session: session,
-            action: action,
-            zone: zone,
-            depth: 1,
-            originalQuery: q,
-            alternatesPool: alternatesPool,
-            topMatched: pick
-        ) else { throw notFound }
-        return result
+        // Roon ranks the artist's rows first when the input names them. When
+        // that search has no candidate (it can find nothing at all), search
+        // the query alone once, with the same filter.
+        var inputs = [q]
+        if let artist { inputs.insert("\(q) \(artist)", at: 0) }
+        for input in inputs {
+            let top = try await anchorSearch(query: input, session: session)
+            guard let rows = try await openSearchCategory(category, in: top, session: session),
+                  let pick = pickMatch(in: rows, titles: titles, kind: match.kind, artist: artist) else {
+                continue
+            }
+            guard let result = try await drillForAction(
+                from: pick,
+                session: session,
+                action: action,
+                zone: zone,
+                depth: 1,
+                originalQuery: q,
+                alternatesPool: top.items.filter { $0.hint != .header },
+                topMatched: pick,
+                strict: true
+            ) else { throw notFound }
+            return result
+        }
+        throw notFound
+    }
+
+    /// The first row by `artist` (when given) whose title is one of
+    /// `titles`, tried in order; for tracks and albums, else one that is
+    /// the title plus a " (…)" / " - …" suffix. Artists need the exact name.
+    private func pickMatch(in rows: [BrowseItem], titles: [String], kind: PlayMatch.Kind, artist: String?) -> BrowseItem? {
+        let candidates = rows.filter { artist == nil || Self.subtitleNamesArtist($0.subtitle, artist!) }
+        for title in titles {
+            if let exact = candidates.first(where: { Self.normalized($0.title) == Self.normalized(title) }) {
+                return exact
+            }
+            if kind != .artist, let suffixed = candidates.first(where: { Self.titleIsQueryWithSuffix($0.title, title) }) {
+                return suffixed
+            }
+        }
+        return nil
     }
 
     private static func normalized(_ s: String) -> String {
@@ -1068,7 +1088,8 @@ public actor BrowseService {
         originalQuery: String,
         alternatesPool: [BrowseItem],
         topMatched: BrowseItem,
-        hierarchy: String = "search"
+        hierarchy: String = "search",
+        strict: Bool = false
     ) async throws -> PlayResult? {
         guard depth < Self.maxDrillDepth, let key = item.itemKey else { return nil }
 
@@ -1143,6 +1164,10 @@ public actor BrowseService {
         let drillable = items.filter { !isStub($0) && $0.hint == .list && $0.itemKey != nil }
         if drillable.isEmpty { return nil }
 
+        // Strict (a `PlayMatch`): the matched row's page may only open its
+        // own Albums / Top albums bucket, never "Appears On" or the like.
+        // The bucket holds the row's own albums, so inside it the usual
+        // pick applies.
         if let albumsBucket = drillable.first(where: { $0.title.lowercased() == "albums" || $0.title.lowercased() == "top albums" }) {
             if let result = try await drillForAction(
                 from: albumsBucket,
@@ -1158,6 +1183,7 @@ public actor BrowseService {
                 return result
             }
         }
+        if strict { return nil }
 
         let pick = pickBestMatchInList(query: originalQuery, in: drillable) ?? drillable.first
         guard let pick else { return nil }
@@ -1590,4 +1616,8 @@ public actor BrowseService {
         }
         return nil
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

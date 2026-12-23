@@ -245,6 +245,100 @@ final class BrowsePlayMatchTests: XCTestCase {
         XCTAssertEqual(result.matchedItem?.subtitle, "[[10|Bruce Springsteen & The E Street Band]]")
     }
 
+    func test_matchArtist_strictDrillNeverOpensAppearsOn() async throws {
+        // The artist page has no action of its own and no Albums bucket,
+        // only someone else's album the artist appears on.
+        let queen = Node("Queen", subtitle: "Artist", hint: "list", children: [
+            .init("Appears On", hint: "list", children: [albumRow("Somebody's Compilation", subtitle: "[[11|Various Artists]]")]),
+        ])
+        let (svc, server) = try await harness(["Queen": results("Queen", artists: [queen])])
+        defer { Task { await server.stop() } }
+
+        do {
+            let r = try await svc.searchAndPlay(query: "Queen", zone: zone, multiSessionKey: session,
+                                                match: PlayMatch(kind: .artist))
+            XCTFail("only the artist's own action or albums may play, played via \(String(describing: r.matchedItem))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .artist, artist: nil))
+        }
+        let pressed = await pressedAny(server)
+        XCTAssertFalse(pressed)
+        let opened = await server.openedTitles
+        XCTAssertFalse(opened.contains("Appears On"))
+    }
+
+    func test_matchRetriesWithTheQueryAlone() async throws {
+        // "Let It Be The Beatles" finds nothing; "Let It Be" finds a cover
+        // first, then the Beatles' track.
+        let (svc, server) = try await harness(["Let It Be": results("Let It Be", tracks: [
+            trackRow("Let It Be", subtitle: "Someone Else"),
+            trackRow("Let It Be", subtitle: "The Beatles"),
+        ])])
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "Let It Be", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .track, artist: "The Beatles"))
+
+        XCTAssertEqual(result.matchedItem?.subtitle, "The Beatles", "the same artist filter on the retry")
+        let inputs = await server.requestLog.filter { $0.contains(#""input""#) }
+        XCTAssertEqual(inputs.count, 2, "one retry, with the query alone")
+        XCTAssertTrue(inputs.last?.contains(#""input":"Let It Be""#) == true)
+        let invalid = await server.invalidItemKeys
+        XCTAssertEqual(invalid, [])
+    }
+
+    func test_matchArtist_requiresExactTitle() async throws {
+        let (svc, server) = try await harness(["Queen": results("Queen", artists: [artistRow("Queen (Tribute)")])])
+        defer { Task { await server.stop() } }
+
+        do {
+            let r = try await svc.searchAndPlay(query: "Queen", zone: zone, multiSessionKey: session,
+                                                match: PlayMatch(kind: .artist))
+            XCTFail("an artist needs the exact name, played \(String(describing: r.matchedItem))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .artist, artist: nil))
+        }
+        let pressed = await pressedAny(server)
+        XCTAssertFalse(pressed)
+    }
+
+    func test_matchBlankArtistIsNoArtist() async throws {
+        let (svc, server) = try await harness(["White Rabbit": whiteRabbit("White Rabbit")])
+        defer { Task { await server.stop() } }
+
+        do {
+            let result = try await svc.searchAndPlay(
+                query: "White Rabbit", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "   "))
+            XCTAssertEqual(result.matchedItem?.subtitle, "Grace Slick, Jefferson Airplane")
+        } catch {
+            XCTFail("a blank artist is no artist, got \(error)")
+        }
+        let first = await server.requestLog.first
+        XCTAssertTrue(first?.contains(#""input":"White Rabbit""#) == true, "the query alone, got \(first ?? "nil")")
+    }
+
+    func test_matchCandidateWithNothingPlayableThrows() async throws {
+        let (svc, server) = try await harness(["White Rabbit Jefferson Airplane": results("White Rabbit Jefferson Airplane", tracks: [
+            .init("White Rabbit", subtitle: "Jefferson Airplane", hint: "action_list", children: []),
+        ])])
+        defer { Task { await server.stop() } }
+
+        do {
+            let r = try await svc.searchAndPlay(
+                query: "White Rabbit", zone: zone, multiSessionKey: session,
+                match: PlayMatch(kind: .track, artist: "Jefferson Airplane"))
+            XCTFail("nothing playable, played \(String(describing: r.matchedItem))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .track, artist: "Jefferson Airplane"))
+        }
+        let opened = await server.openedTitles
+        XCTAssertEqual(opened, ["Tracks", "White Rabbit"], "the candidate was opened, then nothing")
+        let pressed = await pressedAny(server)
+        XCTAssertFalse(pressed)
+    }
+
     // MARK: - Library-first
 
     func test_matchTrack_skipsLibraryFirst() async throws {
