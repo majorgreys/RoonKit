@@ -5,6 +5,27 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
+## 0.5.0 - Unreleased
+
+### Added
+
+- `BrowseService.subtitleLeadsWithArtist(_:_:)`: true when a row's subtitle
+  credits the artist first (the same credit splitting and `[[id|Name]]`
+  stripping as the match rule; an artist whose name has a separator, such as
+  "Simon & Garfunkel", must lead as the whole run). Hosts can use it to tell
+  whether a match's lead artist is the one asked for.
+
+### Fixed
+
+- A `PlayMatch` with an artist prefers rows the artist leads. A track's
+  subtitle lists performers before composers, so the search for "All I Want
+  for Christmas Is You" by Mariah Carey played a cover that credits her only
+  as songwriter ("Jonas Kaufmann, …, Mariah Carey, Walter Afanasieff") over
+  her own "(Original Version)". `searchAndPlay` now tries, for each title in
+  order, an exact then a suffixed title among rows whose credits start with
+  the artist, and only when none matches falls back to rows that credit the
+  artist anywhere, with the same order.
+
 ## 0.4.0 - 2026-12-22
 
 ### Added

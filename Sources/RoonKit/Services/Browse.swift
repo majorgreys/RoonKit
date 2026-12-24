@@ -589,8 +589,19 @@ public actor BrowseService {
     /// The first row by `artist` (when given) whose title is one of
     /// `titles`, tried in order; for tracks and albums, else one that is
     /// the title plus a " (…)" / " - …" suffix. Artists need the exact name.
+    /// Rows whose credits start with the artist are tried first, then rows
+    /// that credit the artist anywhere: a track's subtitle lists performers
+    /// before composers, so a cover that credits the artist only as its
+    /// songwriter loses to the artist's own recording.
     private func pickMatch(in rows: [BrowseItem], titles: [String], kind: PlayMatch.Kind, artist: String?) -> BrowseItem? {
-        let candidates = rows.filter { artist == nil || Self.subtitleNamesArtist($0.subtitle, artist!) }
+        guard let artist else { return pickTitle(in: rows, titles: titles, kind: kind) }
+        let led = rows.filter { Self.subtitleLeadsWithArtist($0.subtitle, artist) }
+        if let pick = pickTitle(in: led, titles: titles, kind: kind) { return pick }
+        let credited = rows.filter { Self.subtitleNamesArtist($0.subtitle, artist) }
+        return pickTitle(in: credited, titles: titles, kind: kind)
+    }
+
+    private func pickTitle(in candidates: [BrowseItem], titles: [String], kind: PlayMatch.Kind) -> BrowseItem? {
         for title in titles {
             if let exact = candidates.first(where: { Self.normalized($0.title) == Self.normalized(title) }) {
                 return exact
@@ -623,15 +634,33 @@ public actor BrowseService {
     /// the same run of credits. Containing the query is never enough.
     static func subtitleNamesArtist(_ subtitle: String?, _ artist: String) -> Bool {
         guard let subtitle else { return false }
-        let stripped = subtitle
-            .replacingOccurrences(of: #"\[\[[^|\]]*\|"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "]]", with: "")
-        let credits = splitCredits(stripped)
+        let credits = splitCredits(strippingLinks(subtitle))
         let wanted = splitCredits(artist)
         guard !wanted.isEmpty, credits.count >= wanted.count else { return false }
         return (0...(credits.count - wanted.count)).contains { i in
             Array(credits[i..<(i + wanted.count)]) == wanted
         }
+    }
+
+    /// True when a row's subtitle credits `artist` first: its credits, split
+    /// as in `subtitleNamesArtist`, start with the artist's own. A track's
+    /// subtitle lists performers before composers, so "Mariah Carey, Walter
+    /// Afanasieff" leads with Mariah Carey and "Jonas Kaufmann, …, Mariah
+    /// Carey" (her song, his recording) does not. "Bruce Springsteen & The E
+    /// Street Band" leads with Bruce Springsteen; "Simon & Garfunkel" leads
+    /// with Simon & Garfunkel, not with Garfunkel. Use it to tell whether a
+    /// match's lead artist is the one asked for.
+    public static func subtitleLeadsWithArtist(_ subtitle: String?, _ artist: String) -> Bool {
+        guard let subtitle else { return false }
+        let credits = splitCredits(strippingLinks(subtitle))
+        let wanted = splitCredits(artist)
+        return !wanted.isEmpty && credits.starts(with: wanted)
+    }
+
+    /// Roon's `[[id|Name]]` link markup, reduced to the names.
+    private static func strippingLinks(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\[\[[^|\]]*\|"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "]]", with: "")
     }
 
     private static func splitCredits(_ s: String) -> [String] {
