@@ -27,6 +27,11 @@ actor MockMOOSocket: MOOSocket {
         continuation.yield(data)
     }
 
+    /// Simulates the Core dropping the WebSocket: the inbound stream errors.
+    func drop(_ error: Error = URLError(.networkConnectionLost)) {
+        continuation.finish(throwing: error)
+    }
+
     func close() async {
         continuation.finish()
     }
