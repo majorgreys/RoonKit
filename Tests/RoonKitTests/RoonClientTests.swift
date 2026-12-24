@@ -506,6 +506,7 @@ final class RoonClientTests: XCTestCase {
         for _ in 0..<300 where await sleeps.cancelledSleeps == 0 {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        XCTAssertEqual(sockets.made, 1, "no attempt once the backoff is cancelled")
         try await Task.sleep(nanoseconds: 200_000_000)
 
         let states = await log.states
@@ -515,6 +516,125 @@ final class RoonClientTests: XCTestCase {
         let cancelled = await sleeps.cancelledSleeps
         XCTAssertEqual(cancelled, 1, "the backoff sleep was cancelled")
         XCTAssertEqual(sockets.made, 1, "no attempt after the disconnect")
+        let failedTries = await client.failedReconnectAttemptsForTesting()
+        XCTAssertEqual(failedTries, 0)
+    }
+
+    /// Connects `client` over `mock`, answering info and register.
+    private func connectAnswering(_ client: RoonClient, _ mock: MockMOOSocket) async throws {
+        let connect = Task { try await client.connect(makeCore()) }
+        await deliverRegistered(mock, requestId: try await answerInfoAndAwaitRegister(mock))
+        try await connect.value
+    }
+
+    /// An explicit disconnect while an attempt waits in pair() (the Core
+    /// never answers) ends the loop: the attempt is not a failed try, no
+    /// `.failed`, no second attempt, no further socket.
+    func test_droppedSocket_disconnectDuringPair_stopsReconnecting() async throws {
+        let first = MockMOOSocket()
+        let silent = MockMOOSocket()
+        let sockets = SyncSockets([first, silent])
+        let sleeps = SleepRecorder(block: false)
+        let client = RoonClient(
+            extension: makeInfo(), persistence: InMemoryPairingPersistence(),
+            socketFactory: { _ in sockets.next() }, library: nil,
+            pairingHintDelay: .seconds(3600),
+            reconnectSleep: { try await sleeps.sleep($0) })
+        let (log, recorder) = record(client)
+        defer { recorder.cancel() }
+
+        try await connectAnswering(client, first)
+        await first.drop()
+        _ = await silent.firstSentFrame()   // the attempt is inside pair()
+        await client.disconnect()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let states = await log.states
+        XCTAssertEqual(states.last, .disconnected, "got \(states)")
+        XCTAssertFalse(states.contains(where: isFailed), "got \(states)")
+        XCTAssertFalse(states.contains(.reconnecting(attempt: 2)), "got \(states)")
+        XCTAssertEqual(sockets.made, 2, "no socket after the disconnect")
+        let failedTries = await client.failedReconnectAttemptsForTesting()
+        XCTAssertEqual(failedTries, 0, "a cancelled attempt is not a failed try")
+    }
+
+    /// A caller's connect(_:) during the backoff stops the loop; the only
+    /// socket opened afterwards is the caller's own.
+    func test_droppedSocket_userConnectMidBackoff_stopsLoop() async throws {
+        let first = MockMOOSocket()
+        let userSocket = MockMOOSocket()
+        let sockets = SyncSockets([first, userSocket])
+        let sleeps = SleepRecorder(block: true)
+        let client = RoonClient(
+            extension: makeInfo(), persistence: InMemoryPairingPersistence(),
+            socketFactory: { _ in sockets.next() }, library: nil,
+            pairingHintDelay: .seconds(3600),
+            reconnectSleep: { try await sleeps.sleep($0) })
+        let (log, recorder) = record(client)
+        defer { recorder.cancel() }
+
+        try await connectAnswering(client, first)
+        await first.drop()
+        for _ in 0..<300 where await sleeps.durations.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await connectAnswering(client, userSocket)
+        for _ in 0..<300 where await sleeps.cancelledSleeps == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let states = await log.states
+        XCTAssertTrue(isConnected(try XCTUnwrap(states.last)), "got \(states)")
+        XCTAssertFalse(states.contains(where: isFailed), "got \(states)")
+        XCTAssertFalse(states.contains(.reconnecting(attempt: 2)), "got \(states)")
+        let cancelled = await sleeps.cancelledSleeps
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertEqual(sockets.made, 2, "only the caller's socket after the drop")
+        let hasLoop = await client.hasReconnectTaskForTesting()
+        XCTAssertFalse(hasLoop)
+        await client.disconnect()
+    }
+
+    /// A second drop after a recovery starts a fresh loop at attempt 1,
+    /// which recovers again.
+    func test_droppedSocket_secondDropAfterRecovery_startsNewLoop() async throws {
+        let first = MockMOOSocket()
+        let second = MockMOOSocket()
+        let third = MockMOOSocket()
+        let sockets = SyncSockets([first, second, third])
+        let sleeps = SleepRecorder(block: false)
+        let client = RoonClient(
+            extension: makeInfo(), persistence: InMemoryPairingPersistence(),
+            socketFactory: { _ in sockets.next() }, library: nil,
+            pairingHintDelay: .seconds(3600),
+            reconnectSleep: { try await sleeps.sleep($0) })
+        let (log, recorder) = record(client)
+        defer { recorder.cancel() }
+
+        try await connectAnswering(client, first)
+        await first.drop()
+        await deliverRegistered(second, requestId: try await answerInfoAndAwaitRegister(second))
+        _ = try await waitFor(log) { $0.filter(self.isConnected).count >= 2 }
+        for _ in 0..<300 where await client.hasReconnectTaskForTesting() {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let loopCleared = await client.hasReconnectTaskForTesting()
+        XCTAssertFalse(loopCleared, "a finished loop clears reconnectTask")
+
+        await second.drop()
+        await deliverRegistered(third, requestId: try await answerInfoAndAwaitRegister(third))
+        let states = try await waitFor(log) { $0.filter(self.isConnected).count >= 3 }
+
+        XCTAssertEqual(states.filter(isConnected).count, 3, "got \(states)")
+        XCTAssertEqual(states.filter { $0 == .reconnecting(attempt: 1) }.count, 2, "got \(states)")
+        XCTAssertFalse(states.contains(.reconnecting(attempt: 2)), "got \(states)")
+        XCTAssertFalse(states.contains(where: isFailed), "got \(states)")
+        XCTAssertTrue(isConnected(try XCTUnwrap(states.last)), "got \(states)")
+        let durations = await sleeps.durations
+        XCTAssertEqual(durations, [.seconds(1), .seconds(1)])
+        XCTAssertEqual(sockets.made, 3)
+        await client.disconnect()
     }
 
     // MARK: - Generation supersession
