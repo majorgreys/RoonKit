@@ -194,6 +194,100 @@ final class BrowsePlayMatchTests: XCTestCase {
         }
     }
 
+    // MARK: - Lead artist (performer before songwriter)
+
+    /// Roon's Tracks rows for "All I Want for Christmas Is You Mariah Carey",
+    /// in Roon's order. A track's subtitle lists performers, then composers.
+    private let christmasRows: [(String, String)] = [
+        ("All I Want For Christmas Is You (SuperFestive!) Duet with Mariah Carey (Album Version)",
+         "Justin Bieber, Mariah Carey, Brad Dechter, Marc Shaiman, Walter Afanasieff, Adam Messinger, Nasri"),
+        ("All I Want for Christmas Is You (Original Version)", "Mariah Carey, Walter Afanasieff"),
+        ("All I Want For Christmas Is You (Magical Christmas Mix)",
+         "Mariah Carey, Walter Afanasieff, Marc Shaiman, Douglas Romayne, Brad Dechter"),
+        ("All I Want for Christmas Is You (as made famous by Mariah Carey)", "Christmas Music Players"),
+        ("All I Want for Christmas Is You (Live at the Tokyo Dome)", "Mariah Carey, Walter Afanasieff"),
+        ("Oh Santa! All I Want For Christmas Is You (Holiday Mashup)", "Mariah Carey"),
+        ("All I Want For Christmas Is You", "Jonas Kaufmann, Cologne Studio Big Band, Mariah Carey, Walter Afanasieff"),
+    ]
+
+    private func christmas(_ rows: [Int]) async throws -> BrowseItem? {
+        let input = "All I Want for Christmas Is You Mariah Carey"
+        let tree = results(input, tracks: rows.map { trackRow(christmasRows[$0 - 1].0, subtitle: christmasRows[$0 - 1].1) })
+        let (svc, server) = try await harness([input: tree, "All I Want for Christmas Is You": tree])
+        defer { Task { await server.stop() } }
+        return try await svc.searchAndPlay(
+            query: "All I Want for Christmas Is You", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .track, artist: "Mariah Carey")).matchedItem
+    }
+
+    func test_matchTrack_prefersThePerformerOverTheSongwriter() async throws {
+        let item = try await christmas([1, 2, 3, 4, 5, 6, 7])
+        XCTAssertEqual(item?.title, "All I Want for Christmas Is You (Original Version)",
+                       "Mariah Carey leads row 2; in row 7 she is only a songwriter")
+        XCTAssertEqual(item?.subtitle, "Mariah Carey, Walter Afanasieff")
+    }
+
+    func test_matchTrack_fallsBackToAnyCreditWhenTheArtistLeadsNoRow() async throws {
+        // Neither row is led by Mariah Carey, so the any-credit rule decides:
+        // for the title, an exact title before a suffixed one, so row 7.
+        let item = try await christmas([1, 7])
+        XCTAssertEqual(item?.title, "All I Want For Christmas Is You")
+        XCTAssertEqual(item?.subtitle, "Jonas Kaufmann, Cologne Studio Big Band, Mariah Carey, Walter Afanasieff")
+    }
+
+    func test_matchTrack_artistNotCreditedIsNeverPicked() async throws {
+        do {
+            let item = try await christmas([4])
+            XCTFail("Christmas Music Players is not Mariah Carey, played \(String(describing: item))")
+        } catch let e as BrowseError {
+            XCTAssertEqual(e, .noMatchingItem(kind: .track, artist: "Mariah Carey"))
+        }
+    }
+
+    func test_matchAlbum_leadArtistBeatsAnEarlierCoCredit() async throws {
+        let tree = results("Bookends Simon & Garfunkel", albums: [
+            albumRow("Bookends", subtitle: "[[1|Various Artists]], [[2|Simon & Garfunkel]]"),
+            albumRow("Bookends", subtitle: "[[2|Simon & Garfunkel]]"),
+        ])
+        let (svc, server) = try await harness(["Bookends Simon & Garfunkel": tree])
+        defer { Task { await server.stop() } }
+
+        let result = try await svc.searchAndPlay(
+            query: "Bookends", zone: zone, multiSessionKey: session,
+            match: PlayMatch(kind: .album, artist: "Simon & Garfunkel"))
+        XCTAssertEqual(result.matchedItem?.subtitle, "[[2|Simon & Garfunkel]]")
+    }
+
+    func test_subtitleLeadsWithArtist() {
+        let yes: [(String, String)] = [
+            ("Mariah Carey, Walter Afanasieff", "Mariah Carey"),
+            ("Mariah Carey", "mariah carey"),
+            ("Simon & Garfunkel", "Simon & Garfunkel"),
+            ("[[2|Simon & Garfunkel]], Paul Simon", "Simon & Garfunkel"),
+            ("Bruce Springsteen & The E Street Band", "Bruce Springsteen"),
+            ("[[10|Bruce Springsteen & The E Street Band]]", "Bruce Springsteen"),
+            ("[[1|Mariah Carey]] / [[2|Boyz II Men]]", "Mariah Carey"),
+            ("Lil Nas X ft. Billy Ray Cyrus", "Lil Nas X"),
+        ]
+        for (subtitle, artist) in yes {
+            XCTAssertTrue(BrowseService.subtitleLeadsWithArtist(subtitle, artist), "\(subtitle) leads with \(artist)")
+        }
+        let no: [(String?, String)] = [
+            ("Jonas Kaufmann, Cologne Studio Big Band, Mariah Carey, Walter Afanasieff", "Mariah Carey"),
+            ("Justin Bieber, Mariah Carey, Brad Dechter", "Mariah Carey"),
+            ("Christmas Music Players", "Mariah Carey"),
+            ("Simon & Garfunkel", "Garfunkel"),
+            ("[[1|Mariah Carey]] / [[2|Boyz II Men]]", "Boyz II Men"),
+            ("Jefferson Airplane Tribute Band", "Jefferson Airplane"),
+            ("Taylor Swiftly", "Taylor Swift"),
+            (nil, "Anyone"),
+            ("Someone", " "),
+        ]
+        for (subtitle, artist) in no {
+            XCTAssertFalse(BrowseService.subtitleLeadsWithArtist(subtitle, artist), "\(subtitle ?? "nil") does not lead with \(artist)")
+        }
+    }
+
     func test_matchRejectsTributeArtistContainingTheName() async throws {
         let tree = results("White Rabbit Jefferson Airplane", tracks: [
             trackRow("White Rabbit", subtitle: "Jefferson Airplane Tribute Band"),
