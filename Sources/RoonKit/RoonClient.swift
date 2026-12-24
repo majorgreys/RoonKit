@@ -50,6 +50,8 @@ public actor RoonClient {
     /// Cancelled by `disconnect()` and by a caller's `connect(_:)`.
     private var reconnectTask: Task<Void, Never>?
     static let maxReconnectAttempts = 5
+    /// Attempts logged as failed tries, across all loops (for tests).
+    private var failedReconnectAttempts = 0
     private var lastCore: DiscoveredCore?
     /// Bumped at the entry to every connect/disconnect/reconnect operation.
     /// Long-running methods capture the value at start and bail at each
@@ -461,6 +463,8 @@ public actor RoonClient {
     }
 
     private func reconnect(to core: DiscoveredCore, gen: UInt64, droppedAt: ContinuousClock.Instant) async {
+        // A superseded loop leaves reconnectTask alone: it may hold a newer loop.
+        defer { if gen == connectionGeneration { reconnectTask = nil } }
         for attempt in 1...Self.maxReconnectAttempts {
             guard gen == connectionGeneration, !Task.isCancelled else { return }
             setState(.reconnecting(attempt: attempt))
@@ -482,6 +486,7 @@ public actor RoonClient {
                 // An explicit disconnect (or newer connect) cancels this task
                 // or bumps the generation; that is not a failed try.
                 if Task.isCancelled || gen != connectionGeneration { return }
+                failedReconnectAttempts += 1
                 log.error("reconnect attempt \(attempt) failed: \(error.localizedDescription, privacy: .public)")
             }
         }
@@ -499,4 +504,7 @@ extension RoonClient {
     /// The connected browse service, for tests that drive it directly
     /// (reachable only through `@testable import`).
     func browseServiceForTesting() -> BrowseService? { browseSvc }
+
+    func failedReconnectAttemptsForTesting() -> Int { failedReconnectAttempts }
+    func hasReconnectTaskForTesting() -> Bool { reconnectTask != nil }
 }
