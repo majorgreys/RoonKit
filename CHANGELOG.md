@@ -5,7 +5,7 @@ All notable changes to RoonKit are documented here. The format follows
 0.x [semantic versioning](https://semver.org/): the API can change between
 minor versions.
 
-## 0.5.0 - Unreleased
+## 0.5.0 - 2026-12-24
 
 ### Added
 
@@ -25,6 +25,15 @@ minor versions.
   order, an exact then a suffixed title among rows whose credits start with
   the artist, and only when none matches falls back to rows that credit the
   artist anywhere, with the same order.
+- Reconnecting after a dropped connection no longer gives up at once. The
+  retry loop ran inside the session's pump task, which its own first attempt
+  cancelled, so every later attempt failed with `CancellationError` and the
+  client reported "reconnect attempts exhausted" about a second after the
+  drop. The loop now runs in its own task, waits 1, 2, 4, 8 and 16 s between
+  attempts, never counts an explicit disconnect as a failed try, and logs each
+  recovery with its attempt number and how long the outage lasted. After a
+  drop the client now reports `.failed` about 31 s later, once those attempts
+  are spent, instead of about 1 s (#9).
 
 ## 0.4.0 - 2026-12-22
 
