@@ -26,6 +26,8 @@ public actor RoonClient {
     /// How long register may take with a saved token before we assume Roon
     /// no longer accepts it and is waiting for the user to click Enable.
     private let pairingHintDelay: Duration
+    typealias ReconnectSleep = @Sendable (Duration) async throws -> Void
+    private let reconnectSleep: ReconnectSleep
 
     /// How long a register carrying a saved token may run before the client
     /// surfaces `.awaitingPairing`. A valid token registers in well
@@ -42,6 +44,12 @@ public actor RoonClient {
     private let zonesContinuation: AsyncStream<[Zone]>.Continuation
     public nonisolated let zones: AsyncStream<[Zone]>
     private var pumpTask: Task<Void, Never>?
+    /// Runs the retry loop after the Core drops the socket. Separate from
+    /// `pumpTask` (which notices the drop) because each attempt's connect
+    /// cancels the pump task; a loop running inside it would cancel itself.
+    /// Cancelled by `disconnect()` and by a caller's `connect(_:)`.
+    private var reconnectTask: Task<Void, Never>?
+    static let maxReconnectAttempts = 5
     private var lastCore: DiscoveredCore?
     /// Bumped at the entry to every connect/disconnect/reconnect operation.
     /// Long-running methods capture the value at start and bail at each
@@ -64,6 +72,23 @@ public actor RoonClient {
         library: (any LibraryLookup)? = nil,
         pairingHintDelay: Duration = RoonClient.defaultPairingHintDelay
     ) {
+        self.init(
+            extension: info, persistence: persistence, socketFactory: socketFactory,
+            library: library, pairingHintDelay: pairingHintDelay,
+            reconnectSleep: { try await Task.sleep(for: $0) })
+    }
+
+    /// Test seam: `reconnectSleep` waits out each reconnect backoff. It must
+    /// throw when its task is cancelled, as `Task.sleep` does.
+    init(
+        extension info: ExtensionInfo,
+        persistence: any PairingPersistence,
+        socketFactory: @escaping SocketFactory,
+        library: (any LibraryLookup)?,
+        pairingHintDelay: Duration,
+        reconnectSleep: @escaping ReconnectSleep
+    ) {
+        self.reconnectSleep = reconnectSleep
         self.info = info
         self.persistence = persistence
         self.socketFactory = socketFactory
@@ -87,7 +112,10 @@ public actor RoonClient {
     }
 
     public func connect(_ core: DiscoveredCore) async throws {
-        try await connect(core, gen: bumpGeneration())
+        let gen = bumpGeneration()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        try await connect(core, gen: gen)
     }
 
     private func connect(_ core: DiscoveredCore, gen: UInt64) async throws {
@@ -161,11 +189,13 @@ public actor RoonClient {
         self.browseSvc = BrowseService(transport: transport, library: library)
         setState(.connected(paired))
 
-        startZonePump()
+        startZonePump(gen: gen)
     }
 
     public func disconnect() async {
         let gen = bumpGeneration()
+        reconnectTask?.cancel()
+        reconnectTask = nil
         pumpTask?.cancel()
         pumpTask = nil
         let oldTransport = transport
@@ -378,14 +408,14 @@ public actor RoonClient {
         try await svc.walkLibrary(into: sink, progress: progress)
     }
 
-    private func startZonePump() {
+    private func startZonePump(gen: UInt64) {
         pumpTask?.cancel()
         pumpTask = Task { [weak self] in
-            await self?.pumpZones()
+            await self?.pumpZones(gen: gen)
         }
     }
 
-    private func pumpZones() async {
+    private func pumpZones(gen: UInt64) async {
         guard let svc = transportSvc else { return }
         let stream = await svc.subscribeZones()
         do {
@@ -400,11 +430,15 @@ public actor RoonClient {
             // through URLSession (NSURLErrorCancelled); treat any cancelled
             // task as an intentional teardown rather than a stream failure.
             if Task.isCancelled { return }
-            await reconnect()
+            log.error("zone stream failed: \(error.localizedDescription, privacy: .public)")
+            startReconnect(after: gen)
         }
     }
 
-    private func reconnect() async {
+    /// Starts the retry loop in its own task, unless the session whose pump
+    /// saw the drop has already been superseded.
+    private func startReconnect(after sessionGen: UInt64) {
+        guard sessionGen == connectionGeneration else { return }
         guard let core = lastCore else {
             setState(.failed("No core to reconnect to"))
             return
@@ -414,21 +448,45 @@ public actor RoonClient {
         // checkpoint. The inner connect(_:gen:) reuses our gen so its own
         // suspension checks line up.
         let gen = bumpGeneration()
-        for attempt in 1...5 {
-            guard gen == connectionGeneration else { return }
+        let droppedAt = ContinuousClock.now
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            await self?.reconnect(to: core, gen: gen, droppedAt: droppedAt)
+        }
+    }
+
+    /// Backoff before attempt `n` (1-based): 1, 2, 4, 8, 16 s, capped at 30.
+    static func reconnectBackoff(attempt: Int) -> Duration {
+        .seconds(min(30, 1 << min(attempt - 1, 5)))
+    }
+
+    private func reconnect(to core: DiscoveredCore, gen: UInt64, droppedAt: ContinuousClock.Instant) async {
+        for attempt in 1...Self.maxReconnectAttempts {
+            guard gen == connectionGeneration, !Task.isCancelled else { return }
             setState(.reconnecting(attempt: attempt))
-            let backoffSec = min(30, Int(pow(2.0, Double(attempt - 1))))
-            try? await Task.sleep(nanoseconds: UInt64(backoffSec) * 1_000_000_000)
-            guard gen == connectionGeneration else { return }
+            do {
+                try await reconnectSleep(Self.reconnectBackoff(attempt: attempt))
+            } catch {
+                // Cancelled by disconnect() or a new connect(_:): stop here.
+                return
+            }
+            guard gen == connectionGeneration, !Task.isCancelled else { return }
             do {
                 try await connect(core, gen: gen)
+                // connect(_:gen:) returns quietly when superseded.
+                guard gen == connectionGeneration else { return }
+                let outage = ContinuousClock.now - droppedAt
+                log.notice("reconnected on attempt \(attempt) after an outage of \(outage.formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1))), privacy: .public)")
                 return
             } catch {
+                // An explicit disconnect (or newer connect) cancels this task
+                // or bumps the generation; that is not a failed try.
+                if Task.isCancelled || gen != connectionGeneration { return }
                 log.error("reconnect attempt \(attempt) failed: \(error.localizedDescription, privacy: .public)")
-                continue
             }
         }
-        log.error("reconnect attempts exhausted after 5 tries")
+        guard gen == connectionGeneration, !Task.isCancelled else { return }
+        log.error("reconnect attempts exhausted after \(Self.maxReconnectAttempts) tries")
         setState(.failed("Reconnect attempts exhausted"))
     }
 

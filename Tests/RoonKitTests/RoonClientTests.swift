@@ -358,6 +358,165 @@ final class RoonClientTests: XCTestCase {
         XCTAssertFalse(states.contains(where: isAwaiting), "superseded connect emitted .awaitingPairing: \(states)")
     }
 
+    // MARK: - Reconnect after the Core drops the socket
+
+    /// Records each backoff the client waits out. `block` makes the sleep
+    /// wait until cancelled (like a real long `Task.sleep`).
+    private final actor SleepRecorder {
+        private(set) var durations: [Duration] = []
+        private(set) var cancelledSleeps = 0
+        let block: Bool
+        init(block: Bool) { self.block = block }
+        func sleep(_ d: Duration) async throws {
+            durations.append(d)
+            if block {
+                do { try await Task.sleep(for: .seconds(3600)) } catch {
+                    cancelledSleeps += 1
+                    throw error
+                }
+            } else {
+                await Task.yield()
+                try Task.checkCancellation()
+            }
+        }
+    }
+
+    private func isReconnecting(_ s: RoonClient.ConnectionState) -> Bool {
+        if case .reconnecting = s { return true }
+        return false
+    }
+
+    private func isFailed(_ s: RoonClient.ConnectionState) -> Bool {
+        if case .failed = s { return true }
+        return false
+    }
+
+    /// Socket factories are synchronous; hand out pre-built sockets through a
+    /// lock-protected box.
+    private final class SyncSockets: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sockets: [any MOOSocket]
+        private var _made = 0
+        init(_ sockets: [any MOOSocket]) { self.sockets = sockets }
+        var made: Int { lock.withLock { _made } }
+        func next() -> any MOOSocket {
+            lock.withLock {
+                _made += 1
+                return sockets.count > 1 ? sockets.removeFirst() : sockets[0]
+            }
+        }
+    }
+
+    /// The Core drops the socket: the client retries with spaced backoffs
+    /// (1, 2, 4 s), the first two attempts fail, the third pairs again and
+    /// the client is `.connected`, without giving up.
+    func test_droppedSocket_retriesWithBackoff_andRecovers() async throws {
+        let first = MockMOOSocket()
+        let recovered = MockMOOSocket()
+        let sockets = SyncSockets([first, FailingSocket(), FailingSocket(), recovered])
+        let sleeps = SleepRecorder(block: false)
+        let client = RoonClient(
+            extension: makeInfo(),
+            persistence: InMemoryPairingPersistence(),
+            socketFactory: { _ in sockets.next() },
+            library: nil,
+            pairingHintDelay: .seconds(3600),
+            reconnectSleep: { try await sleeps.sleep($0) })
+        let (log, recorder) = record(client)
+        defer { recorder.cancel() }
+
+        let connect = Task { try await client.connect(makeCore()) }
+        await deliverRegistered(first, requestId: try await answerInfoAndAwaitRegister(first))
+        try await connect.value
+
+        await first.drop()
+        let regId = try await answerInfoAndAwaitRegister(recovered)
+        await deliverRegistered(recovered, requestId: regId)
+
+        let states = try await waitFor(log) { states in
+            guard let r = states.lastIndex(where: self.isReconnecting) else { return false }
+            return states[r...].contains(where: self.isConnected)
+        }
+        XCTAssertFalse(states.contains(where: isFailed), "gave up: \(states)")
+        XCTAssertTrue(states.contains(.reconnecting(attempt: 3)), "got \(states)")
+        XCTAssertFalse(states.contains(.reconnecting(attempt: 4)), "got \(states)")
+        let r = try XCTUnwrap(states.lastIndex(where: isReconnecting))
+        XCTAssertTrue(states[r...].contains(where: isConnected), "not connected after reconnect: \(states)")
+        let durations = await sleeps.durations
+        XCTAssertEqual(durations, [.seconds(1), .seconds(2), .seconds(4)])
+        XCTAssertEqual(sockets.made, 4)
+        await client.disconnect()
+    }
+
+    /// Every attempt fails: the backoff doubles up to 16 s and the client
+    /// reports `.failed` only after five real tries.
+    func test_droppedSocket_allAttemptsFail_backsOffThenFails() async throws {
+        let first = MockMOOSocket()
+        let sockets = SyncSockets([first, FailingSocket()])
+        let sleeps = SleepRecorder(block: false)
+        let client = RoonClient(
+            extension: makeInfo(),
+            persistence: InMemoryPairingPersistence(),
+            socketFactory: { _ in sockets.next() },
+            library: nil,
+            pairingHintDelay: .seconds(3600),
+            reconnectSleep: { try await sleeps.sleep($0) })
+        let (log, recorder) = record(client)
+        defer { recorder.cancel() }
+
+        let connect = Task { try await client.connect(makeCore()) }
+        await deliverRegistered(first, requestId: try await answerInfoAndAwaitRegister(first))
+        try await connect.value
+        await first.drop()
+
+        let states = try await waitFor(log) { $0.contains(where: self.isFailed) }
+        XCTAssertTrue(states.contains(where: isFailed), "got \(states)")
+        let durations = await sleeps.durations
+        XCTAssertEqual(durations, [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16)])
+        XCTAssertEqual(sockets.made, 6, "one connect plus five reconnect attempts")
+    }
+
+    /// An explicit disconnect during a backoff ends the loop: the sleep is
+    /// cancelled, no further attempt is made and the client never reports
+    /// `.failed`.
+    func test_droppedSocket_disconnectMidBackoff_stopsReconnecting() async throws {
+        let first = MockMOOSocket()
+        let sockets = SyncSockets([first, FailingSocket()])
+        let sleeps = SleepRecorder(block: true)
+        let client = RoonClient(
+            extension: makeInfo(),
+            persistence: InMemoryPairingPersistence(),
+            socketFactory: { _ in sockets.next() },
+            library: nil,
+            pairingHintDelay: .seconds(3600),
+            reconnectSleep: { try await sleeps.sleep($0) })
+        let (log, recorder) = record(client)
+        defer { recorder.cancel() }
+
+        let connect = Task { try await client.connect(makeCore()) }
+        await deliverRegistered(first, requestId: try await answerInfoAndAwaitRegister(first))
+        try await connect.value
+        await first.drop()
+
+        _ = try await waitFor(log) { $0.contains(.reconnecting(attempt: 1)) }
+        for _ in 0..<300 where await sleeps.durations.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await client.disconnect()
+        for _ in 0..<300 where await sleeps.cancelledSleeps == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let states = await log.states
+        XCTAssertEqual(states.last, .disconnected, "got \(states)")
+        XCTAssertFalse(states.contains(where: isFailed), "got \(states)")
+        XCTAssertFalse(states.contains(.reconnecting(attempt: 2)), "got \(states)")
+        let cancelled = await sleeps.cancelledSleeps
+        XCTAssertEqual(cancelled, 1, "the backoff sleep was cancelled")
+        XCTAssertEqual(sockets.made, 1, "no attempt after the disconnect")
+    }
+
     // MARK: - Generation supersession
 
     // MARK: - Integration (gated)
